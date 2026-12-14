@@ -5,7 +5,21 @@ import { fileURLToPath } from 'url';
 import fs from 'fs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const dbPath = process.env.DB_PATH || path.join(__dirname, '..', 'finance.db');
+
+// Vercel's function filesystem is read-only and wiped between deploys, but
+// /tmp is writable (and lives for the lifetime of a warm instance). There we
+// run SQLite from a fresh copy of the committed demo database so the app
+// starts with data; locally nothing changes (finance.db next to the backend).
+const dbPath =
+  process.env.DB_PATH ||
+  (process.env.VERCEL ? '/tmp/finance.db' : path.join(__dirname, '..', 'finance.db'));
+
+if (process.env.VERCEL && !fs.existsSync(dbPath)) {
+  const seedPath = path.join(__dirname, '..', 'demo.db');
+  if (fs.existsSync(seedPath)) {
+    fs.copyFileSync(seedPath, dbPath);
+  }
+}
 
 const db = new DatabaseSync(dbPath);
 

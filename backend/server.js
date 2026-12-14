@@ -136,14 +136,22 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Internal server error' });
 });
 
-initDatabase()
-  .then(() => {
-    app.listen(PORT, HOST, () => {
-      console.log(`Server running on http://${HOST}:${PORT}`);
-      console.log(API_TOKEN ? 'API token required' : 'API token not set (open on loopback only)');
-    });
-  })
-  .catch((err) => {
-    console.error('Failed to start server:', err);
-    process.exit(1);
+// Initialise the database before serving (schema + demo seeding).
+try {
+  await initDatabase();
+} catch (err) {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+}
+
+// Vercel imports this module (via the root server.mjs entry) and invokes the
+// exported app itself — calling listen() there would be wrong. Locally we
+// still start the HTTP server exactly as before.
+export default app;
+
+if (!process.env.VERCEL) {
+  app.listen(PORT, HOST, () => {
+    console.log(`Server running on http://${HOST}:${PORT}`);
+    console.log(API_TOKEN ? 'API token required' : 'API token not set (open on loopback only)');
   });
+}

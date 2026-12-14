@@ -10,6 +10,9 @@ build/
 .env.local
 .env.*.local
 
+# Vercel
+.vercel/
+
 # Database
 *.db
 *.db-wal
