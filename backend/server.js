@@ -126,6 +126,12 @@ if (existsSync(frontendDist)) {
 }
 
 app.use((err, req, res, next) => {
+  const status = err.status || err.statusCode;
+  // Body-parser / known client errors carry a status (e.g. malformed JSON → 400,
+  // oversized body → 413); surface them instead of masking as 500.
+  if (status >= 400 && status < 500) {
+    return res.status(status).json({ error: err.message || 'Bad request' });
+  }
   console.error('Unhandled error:', err);
   res.status(500).json({ error: 'Internal server error' });
 });

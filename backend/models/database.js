@@ -108,6 +108,20 @@ if (fs.existsSync(jsonPath)) {
 
 export const newId = () => crypto.randomUUID();
 
+// Mutable columns per table — the single source of truth for dynamic
+// UPDATE statements, so a column name can never be built from raw input keys.
+const TABLE_COLUMNS = {
+  transactions: ['type', 'amount', 'category', 'description', 'date', 'recurring_id'],
+  budgets: ['category', 'amount', 'month'],
+  recurring: ['type', 'amount', 'category', 'description', 'day_of_month', 'start_month', 'end_month', 'active'],
+};
+
+function patchColumns(type, patch) {
+  const allowed = TABLE_COLUMNS[type];
+  if (!allowed) throw new Error(`Unknown table: ${type}`);
+  return Object.keys(patch).filter((k) => patch[k] !== undefined && allowed.includes(k));
+}
+
 export async function initDatabase() {
   const count = db.prepare('SELECT COUNT(*) as n FROM transactions').get().n;
   console.log(`SQLite ready (${count} transactions)`);
@@ -160,7 +174,7 @@ export async function upsert(type, matcher, item) {
   const existing = (await getAll(type)).find(matcher);
   if (existing) {
     const now = new Date().toISOString();
-    const cols = Object.keys(item).filter(k => item[k] !== undefined && k !== 'id' && k !== 'created_at');
+    const cols = patchColumns(type, item);
     if (cols.length > 0) {
       const setClause = cols.map(c => `${c} = ?`).join(', ');
       db.prepare(`UPDATE ${type} SET ${setClause}, updated_at = ? WHERE id = ?`).run(...cols.map(c => item[c]), now, existing.id);
@@ -178,7 +192,7 @@ export async function update(type, id, patch) {
   const existing = db.prepare(`SELECT * FROM ${type} WHERE id = ?`).get(String(id));
   if (!existing) return null;
 
-  const cols = Object.keys(patch).filter(k => patch[k] !== undefined && k !== 'id' && k !== 'created_at');
+  const cols = patchColumns(type, patch);
   if (cols.length === 0) return existing;
 
   const now = new Date().toISOString();
