@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { db } from '../models/database.js';
+import { all, get, batch } from '../models/database.js';
 import {
   validate,
   aiAnalyzeSchema,
@@ -93,16 +93,15 @@ function formatMoney(value, currency = 'USD') {
 // The chat engine proposes operations without touching the database. Resolve
 // the ones that need a real record (latest transaction, the budget row) here
 // so the browser's confirm button has an id to act on and the wording is exact.
-function enrichAction(data, currency = 'USD', userId = null) {
+async function enrichAction(data, currency = 'USD', userId = null) {
   const action = data?.action;
   if (!action || !action.type) return data;
 
   if (action.type === 'delete_transaction') {
-    const row = db
-      .prepare(
-        'SELECT id, type, amount, category, description, date FROM transactions WHERE user_id IS ? ORDER BY date DESC, created_at DESC LIMIT 1'
-      )
-      .get(userId);
+    const row = await get(
+      'SELECT id, type, amount, category, description, date FROM transactions WHERE user_id IS ? ORDER BY date DESC, created_at DESC LIMIT 1',
+      [userId]
+    );
     if (!row) {
       return { ...data, action: null, reply: "You don't have any transactions to delete." };
     }
@@ -118,11 +117,10 @@ function enrichAction(data, currency = 'USD', userId = null) {
 
   if (action.type === 'delete_budget') {
     const month = action.month || isoMonth(0);
-    const row = db
-      .prepare(
-        'SELECT id, category, amount, month FROM budgets WHERE user_id IS ? AND category = ? AND month = ?'
-      )
-      .get(userId, action.category, month);
+    const row = await get(
+      'SELECT id, category, amount, month FROM budgets WHERE user_id IS ? AND category = ? AND month = ?',
+      [userId, action.category, month]
+    );
     if (!row) {
       return {
         ...data,
@@ -156,27 +154,25 @@ function todayIso() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function buildChatContext(currency = 'USD', userId = null) {
+async function buildChatContext(currency = 'USD', userId = null) {
   const month = isoMonth(0);
   const totals = { income: 0, expenses: 0, balance: 0, count: 0 };
 
-  for (const row of db
-    .prepare(
-      'SELECT type, SUM(amount) AS total, COUNT(*) AS n FROM transactions WHERE user_id IS ? GROUP BY type'
-    )
-    .all(userId)) {
+  for (const row of await all(
+    'SELECT type, SUM(amount) AS total, COUNT(*) AS n FROM transactions WHERE user_id IS ? GROUP BY type',
+    [userId]
+  )) {
     if (row.type === 'income') totals.income = round2(row.total);
     else totals.expenses = round2(row.total);
-    totals.count += row.n;
+    totals.count += Number(row.n || 0);
   }
   totals.balance = round2(totals.income - totals.expenses);
 
   const monthTotals = { income: 0, expenses: 0, balance: 0 };
-  for (const row of db
-    .prepare(
-      "SELECT type, SUM(amount) AS total FROM transactions WHERE user_id IS ? AND date LIKE ? GROUP BY type"
-    )
-    .all(userId, `${month}%`)) {
+  for (const row of await all(
+    "SELECT type, SUM(amount) AS total FROM transactions WHERE user_id IS ? AND date LIKE ? GROUP BY type",
+    [userId, `${month}%`]
+  )) {
     if (row.type === 'income') monthTotals.income = round2(row.total);
     else monthTotals.expenses = round2(row.total);
   }
@@ -184,13 +180,12 @@ function buildChatContext(currency = 'USD', userId = null) {
 
   // Spending by category: all time plus a bucket per month (last 12 months).
   const byCategory = { all: [], months: {} };
-  const grouped = db
-    .prepare(
-      `SELECT substr(date, 1, 7) AS month, category, SUM(amount) AS total
-       FROM transactions WHERE user_id IS ? AND type = 'expense'
-       GROUP BY 1, category ORDER BY 1 DESC, total DESC`
-    )
-    .all(userId);
+  const grouped = await all(
+    `SELECT substr(date, 1, 7) AS month, category, SUM(amount) AS total
+     FROM transactions WHERE user_id IS ? AND type = 'expense'
+     GROUP BY 1, category ORDER BY 1 DESC, total DESC`,
+    [userId]
+  );
 
   for (const row of grouped) {
     const entry = { category: row.category, total: round2(row.total) };
@@ -202,22 +197,22 @@ function buildChatContext(currency = 'USD', userId = null) {
   }
   byCategory.all.sort((a, b) => b.total - a.total);
 
-  const monthly = db
-    .prepare(
+  const monthly = (
+    await all(
       `SELECT substr(date, 1, 7) AS month,
               SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END) AS income,
               SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END) AS expenses
-       FROM transactions WHERE user_id IS ? GROUP BY 1 ORDER BY 1 DESC LIMIT 12`
+       FROM transactions WHERE user_id IS ? GROUP BY 1 ORDER BY 1 DESC LIMIT 12`,
+      [userId]
     )
-    .all(userId)
-    .map((row) => ({
-      month: row.month,
-      income: round2(row.income),
-      expenses: round2(row.expenses),
-    }));
+  ).map((row) => ({
+    month: row.month,
+    income: round2(row.income),
+    expenses: round2(row.expenses),
+  }));
 
-  const budgets = db
-    .prepare(
+  const budgets = (
+    await all(
       `SELECT b.category, b.amount AS limit_amount,
               COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount END), 0) AS spent
        FROM budgets b
@@ -225,34 +220,34 @@ function buildChatContext(currency = 'USD', userId = null) {
          ON t.category = b.category AND t.date LIKE b.month || '%' AND t.user_id IS b.user_id
        WHERE b.user_id IS ? AND b.month = ?
        GROUP BY b.id, b.category, b.amount
-       ORDER BY spent DESC`
+       ORDER BY spent DESC`,
+      [userId, month]
     )
-    .all(userId, month)
-    .map((row) => ({
-      category: row.category,
-      limit: round2(row.limit_amount),
-      spent: round2(row.spent),
-      remaining: round2(row.limit - row.spent),
-    }));
+  ).map((row) => ({
+    category: row.category,
+    limit: round2(row.limit_amount),
+    spent: round2(row.spent),
+    remaining: round2(row.limit_amount - row.spent),
+  }));
 
-  const recent = db
-    .prepare(
-      'SELECT type, amount, category, description, date FROM transactions WHERE user_id IS ? ORDER BY date DESC, created_at DESC LIMIT 5'
+  const recent = (
+    await all(
+      'SELECT type, amount, category, description, date FROM transactions WHERE user_id IS ? ORDER BY date DESC, created_at DESC LIMIT 5',
+      [userId]
     )
-    .all(userId)
-    .map((row) => ({ ...row, amount: round2(row.amount) }));
+  ).map((row) => ({ ...row, amount: round2(row.amount) }));
 
   // Standard categories are always included so the assistant can recognise a
   // category the user hasn't used yet (e.g. "set a budget of 200 for education").
   const categories = [
     ...new Set([
-      ...db
-        .prepare(
+      ...(
+        await all(
           `SELECT DISTINCT category FROM transactions WHERE user_id IS ?
-           UNION SELECT DISTINCT category FROM budgets WHERE user_id IS ?`
+           UNION SELECT DISTINCT category FROM budgets WHERE user_id IS ?`,
+          [userId, userId]
         )
-        .all(userId, userId)
-        .map((row) => row.category),
+      ).map((row) => row.category),
       ...ALL_CATEGORIES,
     ]),
   ];
@@ -293,11 +288,10 @@ router.post('/analyze', validate(aiAnalyzeSchema), async (req, res) => {
     const transactions =
       req.body.transactions && req.body.transactions.length
         ? req.body.transactions
-        : db
-            .prepare(
-              'SELECT id, type, amount, category, description, date FROM transactions WHERE user_id IS ? ORDER BY date DESC'
-            )
-            .all(ownerId(req));
+        : await all(
+            'SELECT id, type, amount, category, description, date FROM transactions WHERE user_id IS ? ORDER BY date DESC',
+            [ownerId(req)]
+          );
 
     if (!transactions.length) {
       return res.json({
@@ -318,41 +312,38 @@ router.post('/apply', validate(aiApplySchema), async (req, res) => {
   const updates = req.body.updates;
   const owner = ownerId(req);
   const errors = [];
-  let updated = 0;
+  const statements = [];
 
   try {
-    db.exec('BEGIN');
-    try {
-      for (const update of updates) {
-        const row = db
-          .prepare('SELECT type FROM transactions WHERE id = ? AND user_id IS ?')
-          .get(update.id, owner);
-        if (!row) {
-          errors.push({ id: update.id, error: 'Transaction not found' });
-          continue;
-        }
-
-        const allowed = categoriesForType(row.type);
-        if (!allowed.includes(update.category)) {
-          errors.push({
-            id: update.id,
-            error: `Category "${update.category}" is not valid for an ${row.type} transaction`,
-          });
-          continue;
-        }
-
-        db.prepare(
-          'UPDATE transactions SET category = ?, updated_at = ? WHERE id = ? AND user_id IS ?'
-        ).run(update.category, new Date().toISOString(), update.id, owner);
-        updated += 1;
+    for (const update of updates) {
+      const row = await get('SELECT type FROM transactions WHERE id = ? AND user_id IS ?', [
+        update.id,
+        owner,
+      ]);
+      if (!row) {
+        errors.push({ id: update.id, error: 'Transaction not found' });
+        continue;
       }
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
+
+      const allowed = categoriesForType(row.type);
+      if (!allowed.includes(update.category)) {
+        errors.push({
+          id: update.id,
+          error: `Category "${update.category}" is not valid for an ${row.type} transaction`,
+        });
+        continue;
+      }
+
+      statements.push({
+        sql: 'UPDATE transactions SET category = ?, updated_at = ? WHERE id = ? AND user_id IS ?',
+        args: [update.category, new Date().toISOString(), update.id, owner],
+      });
     }
 
-    res.json({ updated, skipped: updates.length - updated, errors });
+    // All valid updates apply together (single transaction).
+    await batch(statements);
+
+    res.json({ updated: statements.length, skipped: updates.length - statements.length, errors });
   } catch (error) {
     sendError(res, error);
   }
@@ -366,10 +357,10 @@ router.post('/chat', validate(aiChatSchema), async (req, res) => {
       body: {
         message: req.body.message,
         history: req.body.history,
-        context: buildChatContext(req.body.currency, owner),
+        context: await buildChatContext(req.body.currency, owner),
       },
     });
-    res.json(enrichAction(data, req.body.currency, owner));
+    res.json(await enrichAction(data, req.body.currency, owner));
   } catch (error) {
     sendError(res, error);
   }

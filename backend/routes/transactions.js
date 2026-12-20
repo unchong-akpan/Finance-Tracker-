@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { create, update, remove, db, newId } from '../models/database.js';
+import { all, batch, create, update, remove, newId } from '../models/database.js';
 import { ownerId } from '../lib/auth.js';
 import { validate, createTransactionSchema, updateTransactionSchema, transactionQuerySchema, importTransactionsSchema } from '../lib/validate.js';
 
@@ -31,7 +31,7 @@ router.get('/', validate(transactionQuerySchema, 'query'), async (req, res, next
     }
     sql += ' ORDER BY date DESC';
 
-    const transactions = db.prepare(sql).all(...params);
+    const transactions = await all(sql, params);
     res.json(transactions);
   } catch (err) {
     next(err);
@@ -67,19 +67,13 @@ router.post('/import', validate(importTransactionsSchema), async (req, res, next
     const owner = ownerId(req);
     const now = new Date().toISOString();
 
-    db.exec('BEGIN');
-    try {
-      const stmt = db.prepare(
-        'INSERT INTO transactions (id, user_id, type, amount, category, description, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-      );
-      for (const t of items) {
-        stmt.run(newId(), owner, t.type, t.amount, t.category, t.description || '', t.date, now);
-      }
-      db.exec('COMMIT');
-    } catch (e) {
-      db.exec('ROLLBACK');
-      throw e;
-    }
+    // Single transaction: either all rows import or none do.
+    await batch(
+      items.map((t) => ({
+        sql: 'INSERT INTO transactions (id, user_id, type, amount, category, description, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        args: [newId(), owner, t.type, t.amount, t.category, t.description || '', t.date, now],
+      }))
+    );
 
     res.status(201).json({ message: `Imported ${items.length} transactions`, imported: items.length });
   } catch (err) {

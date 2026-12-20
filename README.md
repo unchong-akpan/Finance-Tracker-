@@ -33,7 +33,7 @@ a local AI assistant for category suggestions and unusual-spending detection.
 | Frontend | React, Vite, Tailwind CSS, Chart.js, TanStack Query |
 | Backend | Node.js, Express, `node:sqlite` |
 | AI service | Python 3 standard library (keyword rules + Naive Bayes) |
-| Database | SQLite (`backend/finance.db`) |
+| Database | libSQL via `@libsql/client` — SQLite file locally, [Turso](https://turso.tech) in production |
 
 ## Getting started
 
@@ -223,6 +223,8 @@ Backend (`backend/.env`, copy from `.env.example`):
 | `API_TOKEN` | empty | Optional shared API token |
 | `AI_SERVICE_URL` | `http://127.0.0.1:5055` | Python AI service |
 | `JWT_SECRET` | generated/dev value | Auth token signing |
+| `TURSO_DATABASE_URL` | empty (local `backend/finance.db`) | Hosted Turso/libSQL database URL — set in production so data persists |
+| `TURSO_AUTH_TOKEN` | empty | Auth token for the Turso database |
 
 ## Tests
 
@@ -251,8 +253,11 @@ python -m unittest -v test_categorizer.py test_chat.py
   app stays open until the first account is registered, and that first account
   inherits any data created before accounts existed. Signing out on a shared
   browser clears the cached queries, chat transcript and activity history.
-- On Vercel the SQLite database lives in the function's ephemeral `/tmp`
-  (seeded from `backend/demo.db`), so accounts and data don't survive cold
-  starts and may differ between warm instances. For durable multi-user
-  production use, point the backend at a persistent hosted database.
+- Locally the app uses a SQLite file (`backend/finance.db`) through the
+  `@libsql/client` driver. In production set `TURSO_DATABASE_URL` and
+  `TURSO_AUTH_TOKEN` to a hosted Turso database: every function instance then
+  reads/writes the same persistent data, so accounts and records survive
+  deploys and cold starts. Without those variables on Vercel the backend falls
+  back to an ephemeral `/tmp` copy of `backend/demo.db` (data resets on cold
+  start).
 - No real money movement or wallet functionality is included.

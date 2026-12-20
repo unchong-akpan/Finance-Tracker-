@@ -1,11 +1,10 @@
 import { Router } from 'express';
-import { create, remove, getAll, newId, db } from '../models/database.js';
+import { all, batch, create, remove, getAll, newId } from '../models/database.js';
 import { ownerId } from '../lib/auth.js';
 import { validate, createRecurringSchema, generateRecurringSchema } from '../lib/validate.js';
 
 const router = Router();
 
-const MONTH_RE = /^\d{4}-\d{2}$/;
 const currentMonth = () => new Date().toISOString().slice(0, 7);
 
 function daysInMonth(month) {
@@ -66,32 +65,42 @@ router.post('/generate', validate(generateRecurringSchema), async (req, res, nex
 
     const rules = await getAll('recurring', owner);
     const generated = [];
+    const now = new Date().toISOString();
 
-    db.exec('BEGIN');
-    try {
-      const checkStmt = db.prepare('SELECT 1 FROM transactions WHERE user_id IS ? AND recurring_id = ? AND date LIKE ? LIMIT 1');
-      const insertStmt = db.prepare('INSERT INTO transactions (id, user_id, type, amount, category, description, date, recurring_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    for (const rule of rules) {
+      if (!rule.active) continue;
+      if (rule.start_month && month < rule.start_month) continue;
+      if (rule.end_month && month > rule.end_month) continue;
 
-      for (const rule of rules) {
-        if (!rule.active) continue;
-        if (rule.start_month && month < rule.start_month) continue;
-        if (rule.end_month && month > rule.end_month) continue;
+      const alreadyExists = await all(
+        'SELECT 1 FROM transactions WHERE user_id IS ? AND recurring_id = ? AND date LIKE ? LIMIT 1',
+        [owner, rule.id, `${month}%`]
+      );
+      if (alreadyExists.length) continue;
 
-        const alreadyExists = checkStmt.get(owner, rule.id, `${month}%`);
-        if (alreadyExists) continue;
+      const day = Math.min(rule.day_of_month, daysInMonth(month));
+      const date = `${month}-${String(day).padStart(2, '0')}`;
 
-        const day = Math.min(rule.day_of_month, daysInMonth(month));
-        const id = newId();
-        const now = new Date().toISOString();
-        const date = `${month}-${String(day).padStart(2, '0')}`;
+      generated.push({
+        id: newId(),
+        user_id: owner,
+        type: rule.type,
+        amount: rule.amount,
+        category: rule.category,
+        description: rule.description || '',
+        date,
+        recurring_id: rule.id,
+        created_at: now,
+      });
+    }
 
-        insertStmt.run(id, owner, rule.type, rule.amount, rule.category, rule.description || '', date, rule.id, now);
-        generated.push({ id, user_id: owner, type: rule.type, amount: rule.amount, category: rule.category, description: rule.description || '', date, recurring_id: rule.id, created_at: now });
-      }
-      db.exec('COMMIT');
-    } catch (e) {
-      db.exec('ROLLBACK');
-      throw e;
+    if (generated.length) {
+      await batch(
+        generated.map((t) => ({
+          sql: 'INSERT INTO transactions (id, user_id, type, amount, category, description, date, recurring_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          args: [t.id, t.user_id, t.type, t.amount, t.category, t.description, t.date, t.recurring_id, t.created_at],
+        }))
+      );
     }
 
     res.json({ month, created: generated.length, transactions: generated });
