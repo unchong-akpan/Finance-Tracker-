@@ -5,6 +5,7 @@ import {
   aiAnalyzeSchema,
   aiSuggestSchema,
   aiApplySchema,
+  aiChatSchema,
 } from '../lib/validate.js';
 import { categoriesForType } from '../lib/categories.js';
 
@@ -50,6 +51,132 @@ async function callAi(pathname, { method = 'GET', body } = {}) {
 
 function sendError(res, error) {
   res.status(error.status || 500).json({ error: error.message || 'AI request failed' });
+}
+
+// --------------------------------------------------------------------------- //
+// Chat context: everything the assistant needs to answer money questions
+// --------------------------------------------------------------------------- //
+
+const round2 = (value) => Math.round((Number(value) || 0) * 100) / 100;
+
+function isoMonth(offset = 0) {
+  const d = new Date();
+  d.setDate(1); // normalise first so month arithmetic never overflows
+  d.setMonth(d.getMonth() + offset);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function todayIso() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function buildChatContext() {
+  const month = isoMonth(0);
+  const totals = { income: 0, expenses: 0, balance: 0, count: 0 };
+
+  for (const row of db
+    .prepare('SELECT type, SUM(amount) AS total, COUNT(*) AS n FROM transactions GROUP BY type')
+    .all()) {
+    if (row.type === 'income') totals.income = round2(row.total);
+    else totals.expenses = round2(row.total);
+    totals.count += row.n;
+  }
+  totals.balance = round2(totals.income - totals.expenses);
+
+  const monthTotals = { income: 0, expenses: 0, balance: 0 };
+  for (const row of db
+    .prepare(
+      "SELECT type, SUM(amount) AS total FROM transactions WHERE date LIKE ? GROUP BY type"
+    )
+    .all(`${month}%`)) {
+    if (row.type === 'income') monthTotals.income = round2(row.total);
+    else monthTotals.expenses = round2(row.total);
+  }
+  monthTotals.balance = round2(monthTotals.income - monthTotals.expenses);
+
+  // Spending by category: all time plus a bucket per month (last 12 months).
+  const byCategory = { all: [], months: {} };
+  const grouped = db
+    .prepare(
+      `SELECT substr(date, 1, 7) AS month, category, SUM(amount) AS total
+       FROM transactions WHERE type = 'expense'
+       GROUP BY 1, category ORDER BY 1 DESC, total DESC`
+    )
+    .all();
+
+  for (const row of grouped) {
+    const entry = { category: row.category, total: round2(row.total) };
+    const bucket = byCategory.months[row.month] || (byCategory.months[row.month] = []);
+    bucket.push(entry);
+    const existing = byCategory.all.find((e) => e.category === row.category);
+    if (existing) existing.total = round2(existing.total + row.total);
+    else byCategory.all.push({ ...entry });
+  }
+  byCategory.all.sort((a, b) => b.total - a.total);
+
+  const monthly = db
+    .prepare(
+      `SELECT substr(date, 1, 7) AS month,
+              SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END) AS income,
+              SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END) AS expenses
+       FROM transactions GROUP BY 1 ORDER BY 1 DESC LIMIT 12`
+    )
+    .all()
+    .map((row) => ({
+      month: row.month,
+      income: round2(row.income),
+      expenses: round2(row.expenses),
+    }));
+
+  const budgets = db
+    .prepare(
+      `SELECT b.category, b.amount AS limit_amount,
+              COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount END), 0) AS spent
+       FROM budgets b
+       LEFT JOIN transactions t
+         ON t.category = b.category AND t.date LIKE b.month || '%'
+       WHERE b.month = ?
+       GROUP BY b.id, b.category, b.amount
+       ORDER BY spent DESC`
+    )
+    .all(month)
+    .map((row) => ({
+      category: row.category,
+      limit: round2(row.limit_amount),
+      spent: round2(row.spent),
+      remaining: round2(row.limit - row.spent),
+    }));
+
+  const recent = db
+    .prepare(
+      'SELECT type, amount, category, description, date FROM transactions ORDER BY date DESC, created_at DESC LIMIT 5'
+    )
+    .all()
+    .map((row) => ({ ...row, amount: round2(row.amount) }));
+
+  const categories = [
+    ...new Set(
+      db
+        .prepare(
+          'SELECT DISTINCT category FROM transactions UNION SELECT DISTINCT category FROM budgets'
+        )
+        .all()
+        .map((row) => row.category)
+    ),
+  ];
+
+  return {
+    now: { date: todayIso(), month, label: month },
+    totals,
+    month: { label: month, ...monthTotals },
+    by_category: byCategory,
+    monthly,
+    budgets,
+    recent,
+    categories,
+  };
 }
 
 router.get('/status', async (req, res) => {
@@ -134,6 +261,22 @@ router.post('/apply', validate(aiApplySchema), async (req, res) => {
     }
 
     res.json({ updated, skipped: updates.length - updated, errors });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.post('/chat', validate(aiChatSchema), async (req, res) => {
+  try {
+    const data = await callAi('/chat', {
+      method: 'POST',
+      body: {
+        message: req.body.message,
+        history: req.body.history,
+        context: buildChatContext(),
+      },
+    });
+    res.json(data);
   } catch (error) {
     sendError(res, error);
   }

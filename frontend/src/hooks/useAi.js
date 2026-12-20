@@ -26,3 +26,9 @@ export function useSuggestCategory() {
     mutationFn: (data) => ai.suggest(data).then((res) => res.data),
   });
 }
+
+export function useChat() {
+  return useMutation({
+    mutationFn: ({ message, history = [] }) => ai.chat(message, history).then((res) => res.data),
+  });
+}

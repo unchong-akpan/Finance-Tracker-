@@ -1,11 +1,19 @@
 import { useState, useEffect, useRef } from 'react';
-import { BrowserRouter as Router, Routes, Route, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import {
+  BrowserRouter as Router,
+  Routes,
+  Route,
+  NavLink,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom';
 import Dashboard from './pages/Dashboard';
 import Transactions from './pages/Transactions';
 import Budgets from './pages/Budgets';
 import Recurring from './pages/Recurring';
 import History from './pages/History';
 import Login from './pages/Login';
+import VoiceAssistant from './components/assistant/VoiceAssistant';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard' },
@@ -284,6 +292,8 @@ function AppContent() {
             />
           </Routes>
         </main>
+
+        <VoiceAssistant />
       </div>
     </>
   );

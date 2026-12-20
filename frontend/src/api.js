@@ -74,6 +74,7 @@ export const ai = {
   analyze: (transactions) => api.post('/ai/analyze', { transactions }),
   suggest: (data) => api.post('/ai/suggest', data),
   apply: (updates) => api.post('/ai/apply', { updates }),
+  chat: (message, history = []) => api.post('/ai/chat', { message, history }),
 };
 
 export default api;

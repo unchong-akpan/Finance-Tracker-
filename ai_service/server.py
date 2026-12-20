@@ -7,10 +7,12 @@ Endpoints:
     GET  /health
     POST /categorize-one
     POST /categorize
+    POST /chat
 
 No FastAPI, Flask, scikit-learn, GPU, or network access is required. The
 categoriser uses keyword rules plus a small multinomial Naive Bayes model
-implemented in categorizer.py.
+implemented in categorizer.py, and /chat answers money questions from the
+context the backend sends with chat.py.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from categorizer import (
     analyze_transactions,
     suggest_category,
 )
+from chat import chat_reply
 
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "5055"))
@@ -102,7 +105,7 @@ class AiHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "service": "finance-tracker-ai",
-                    "endpoints": ["/health", "/categorize-one", "/categorize"],
+                    "endpoints": ["/health", "/categorize-one", "/categorize", "/chat"],
                 },
             )
             return
@@ -128,6 +131,23 @@ class AiHandler(BaseHTTPRequestHandler):
                     if not isinstance(transaction, dict):
                         raise ValueError(f"transactions[{index}] must be an object")
                 self._send_json(200, analyze_transactions(transactions))
+                return
+
+            if self.path == "/chat":
+                message = payload.get("message")
+                if not isinstance(message, str) or not message.strip():
+                    raise ValueError("message is required")
+                if len(message) > 500:
+                    raise ValueError("message must be 500 characters or fewer")
+
+                context = payload.get("context")
+                if context is not None and not isinstance(context, dict):
+                    raise ValueError("context must be an object")
+                history = payload.get("history")
+                if history is not None and not isinstance(history, list):
+                    raise ValueError("history must be an array")
+
+                self._send_json(200, chat_reply(message, context, history))
                 return
 
             self._send_json(404, {"error": "Not found"})

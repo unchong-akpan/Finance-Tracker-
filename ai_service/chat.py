@@ -1,0 +1,837 @@
+"""Conversational engine for the Finance Tracker assistant.
+
+The assistant is intentionally LLM-free: it detects an intent from the
+spoken transcript (or typed message), then builds a short, speakable answer
+from the financial context that the Node backend computed out of the local
+SQLite database. Nothing leaves the machine.
+
+The module also proposes actions (logging a transaction) so the voice
+assistant can be interactive instead of read-only.
+
+Run the tests with:
+    python -m unittest -v test_chat.py
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+# --------------------------------------------------------------------------- #
+# Vocabulary
+# --------------------------------------------------------------------------- #
+
+GREETINGS = (
+    "hi",
+    "hello",
+    "hey",
+    "yo",
+    "hiya",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "howdy",
+)
+
+THANKS = ("thanks", "thank you", "thx", "thankyou", "appreciate it", "cheers")
+
+HELP_WORDS = (
+    "what can you do",
+    "what do you do",
+    "your commands",
+    "your capabilities",
+    "how do you work",
+    "how does this work",
+    "help me",
+    " show me what",
+)
+
+ADVICE_WORDS = (
+    "advice",
+    "a tip",
+    "some tips",
+    "tips for",
+    "how can i save",
+    "how do i save",
+    "save money",
+    "saving money",
+    "spend less",
+    "cut back",
+    "budget better",
+    "improve my",
+    "what should i do",
+    "should i worry",
+    "am i doing well",
+    "how am i doing",
+)
+
+QUESTION_STARTS = (
+    "how",
+    "what",
+    "when",
+    "where",
+    "why",
+    "which",
+    "who",
+    "did",
+    "do",
+    "does",
+    "is",
+    "are",
+    "was",
+    "were",
+    "can",
+    "could",
+    "would",
+    "should",
+)
+
+INCOME_WORDS = (
+    "income",
+    "earn",
+    "earned",
+    "earnings",
+    "salary",
+    "wages",
+    "paycheck",
+    "pay day",
+    "money in",
+    "got paid",
+    "received",
+)
+
+RECENT_WORDS = (
+    "recent",
+    "latest",
+    "last few",
+    "last transaction",
+    "last purchase",
+    "what did i buy",
+    "what have i bought",
+    "what did i purchase",
+    "what have i spent lately",
+    "my history",
+)
+
+TREND_WORDS = (
+    "compare",
+    "comparison",
+    "versus",
+    " vs ",
+    "trend",
+    "over time",
+    "month by month",
+    "month to month",
+    "difference between",
+    "how was",
+    "how were",
+    "change since",
+    "better than",
+    "worse than",
+)
+
+TOP_WORDS = (
+    "top",
+    "biggest",
+    "largest",
+    "highest",
+    "most expensive",
+    "where did my money go",
+    "where is my money going",
+    "breakdown",
+    "which category",
+    "main expense",
+)
+
+SPEND_WORDS = (
+    "spend",
+    "spent",
+    "spending",
+    "expenses",
+    "expense",
+    "outflow",
+    "burn",
+    "costs",
+    "cost me",
+)
+
+BALANCE_WORDS = (
+    "balance",
+    "how much money",
+    "money do i have",
+    "how much do i have",
+    "net worth",
+    "in my account",
+    "in the bank",
+)
+
+# Category aliases spoken by a human. Keys must be real category names.
+CATEGORY_ALIASES: dict[str, tuple[str, ...]] = {
+    "Food & Dining": (
+        "food",
+        "dining",
+        "restaurant",
+        "restaurants",
+        "groceries",
+        "grocery",
+        "lunch",
+        "dinner",
+        "breakfast",
+        "takeout",
+        "eating out",
+        "coffee",
+        "snacks",
+    ),
+    "Transportation": (
+        "transport",
+        "transportation",
+        "uber",
+        "taxi",
+        "bus",
+        "train",
+        "fuel",
+        "petrol",
+        "gas",
+        "commute",
+        "ride",
+        "car",
+    ),
+    "Housing": ("housing", "rent", "mortgage", "apartment", "house", "landlord"),
+    "Utilities": (
+        "utilities",
+        "utility",
+        "electricity",
+        "electric bill",
+        "water bill",
+        "internet",
+        "wifi",
+        "phone bill",
+        "airtime",
+        "data bundle",
+        "gas bill",
+    ),
+    "Entertainment": (
+        "entertainment",
+        "movie",
+        "movies",
+        "cinema",
+        "netflix",
+        "music",
+        "game",
+        "games",
+        "subscription",
+        "subscriptions",
+    ),
+    "Shopping": ("shopping", "clothes", "clothing", "shoes", "electronics", "amazon"),
+    "Healthcare": (
+        "health",
+        "healthcare",
+        "doctor",
+        "pharmacy",
+        "medicine",
+        "hospital",
+        "checkup",
+    ),
+    "Education": ("education", "school", "tuition", "course", "books", "school fees"),
+    "Savings": ("savings", "emergency fund", "investment", "investments"),
+    "Income": ("income", "salary", "wages", "paycheck", "earnings"),
+    "Other": ("other", "misc", "miscellaneous"),
+}
+
+DEFAULT_CATEGORIES = list(CATEGORY_ALIASES)
+
+LOG_VERBS = (
+    "spent",
+    "spend",
+    "paid",
+    "pay",
+    "bought",
+    "buy",
+    "cost",
+    "deposited",
+    "earned",
+    "received",
+    "withdraw",
+    "transferred",
+)
+
+INCOME_LOG_VERBS = ("earned", "received", "deposited", "got paid", "sold")
+
+DEFAULT_SUGGESTIONS = [
+    "What's my balance?",
+    "How much did I spend this month?",
+    "Am I over budget?",
+    "What did I buy recently?",
+]
+
+# --------------------------------------------------------------------------- #
+# Formatting helpers
+# --------------------------------------------------------------------------- #
+
+MONTH_NAMES = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+
+
+def money(value: Any) -> str:
+    """Format a number as $1,234.56 (matches the frontend formatter)."""
+    try:
+        number = float(value or 0)
+    except (TypeError, ValueError):
+        number = 0.0
+    return f"${number:,.2f}"
+
+
+def percent(part: Any, whole: Any) -> int:
+    try:
+        part_f = float(part or 0)
+        whole_f = float(whole or 0)
+    except (TypeError, ValueError):
+        return 0
+    if whole_f <= 0:
+        return 0
+    return round(100 * part_f / whole_f)
+
+
+def month_label(ym: str) -> str:
+    """Turns '2026-12' into 'December 2026'."""
+    try:
+        year, month = ym.split("-")
+        return f"{MONTH_NAMES[int(month) - 1]} {year}"
+    except (ValueError, IndexError):
+        return ym
+
+
+def _norm(message: str) -> str:
+    text = (message or "").lower()
+    text = re.sub(r"[^\w\s$.,?'-]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+# --------------------------------------------------------------------------- #
+# Slot detection: category, period, amounts
+# --------------------------------------------------------------------------- #
+
+
+def detect_category(text: str, categories: list[str] | None = None) -> str | None:
+    """Return the category the user talked about, longest alias wins."""
+    known = list(categories or DEFAULT_CATEGORIES)
+    best_name: str | None = None
+    best_len = 0
+
+    for name in known:
+        aliases = list(CATEGORY_ALIASES.get(name, ())) + [name.lower()]
+        for alias in aliases:
+            if len(alias) <= best_len:
+                continue
+            if re.search(rf"\b{re.escape(alias)}\b", text):
+                best_name = name
+                best_len = len(alias)
+    return best_name
+
+
+def detect_period(text: str, context: dict | None = None) -> str | None:
+    """Return 'all' | 'this_month' | 'last_month' | 'YYYY-MM' | None."""
+    context = context or {}
+    now_month = str((context.get("now") or {}).get("month") or "")
+
+    if any(phrase in text for phrase in ("all time", "in total", "overall", "to date")) or re.search(
+        r"\bever\b", text
+    ):
+        return "all"
+    if any(phrase in text for phrase in ("this month", "current month", "so far this")):
+        return "this_month"
+    if any(phrase in text for phrase in ("last month", "previous month")):
+        return "last_month"
+    if "last week" in text or "this week" in text:
+        return "this_month"
+
+    for name in MONTH_NAMES:
+        if re.search(rf"\b{name.lower()}\b", text):
+            year_part = re.search(r"\b(20\d\d)\b", text)
+            if year_part:
+                return f"{year_part.group(1)}-{MONTH_NAMES.index(name) + 1:02d}"
+            if now_month:
+                now_year, now_m = now_month.split("-")
+                if MONTH_NAMES.index(name) + 1 <= int(now_m):
+                    return f"{now_year}-{MONTH_NAMES.index(name) + 1:02d}"
+                return f"{int(now_year) - 1}-{MONTH_NAMES.index(name) + 1:02d}"
+    return None
+
+
+def _resolve_months(period: str | None, context: dict) -> list[str]:
+    """Turn a period slot into the concrete YYYY-MM values it covers."""
+    now_month = str((context.get("now") or {}).get("month") or "")
+    if period in (None, "all"):
+        return []
+    if period == "this_month":
+        return [now_month] if now_month else []
+    if period == "last_month":
+        if not now_month:
+            return []
+        year, month = now_month.split("-")
+        prev = int(month) - 1
+        if prev == 0:
+            return [f"{int(year) - 1}-12"]
+        return [f"{year}-{prev:02d}"]
+    return [period]
+
+
+def _scope(period: str | None, context: dict) -> dict:
+    """Income/expenses/spending rows for the requested period."""
+    totals = context.get("totals") or {}
+    monthly = context.get("monthly") or []
+    by_category = context.get("by_category") or {}
+    months_map = by_category.get("months") or {}
+
+    months = _resolve_months(period, context)
+
+    if not months:  # all time
+        return {
+            "period": "all",
+            "phrase": "overall",
+            "income": totals.get("income", 0),
+            "expenses": totals.get("expenses", 0),
+            "balance": totals.get("balance", 0),
+            "rows": by_category.get("all") or [],
+        }
+
+    ym = months[0]
+    match = next((row for row in monthly if row.get("month") == ym), None) or {}
+    label = month_label(ym) if ym else "that month"
+    return {
+        "period": ym,
+        "phrase": f"in {label}",
+        "label": label,
+        "income": match.get("income", 0),
+        "expenses": match.get("expenses", 0),
+        "balance": float(match.get("income", 0) or 0) - float(match.get("expenses", 0) or 0),
+        "rows": months_map.get(ym) or [],
+    }
+
+
+def _default_period_for(intent: str, period: str | None) -> str | None:
+    if period is not None:
+        return period
+    if intent == "category_spending":
+        return "this_month"
+    return period
+
+
+# --------------------------------------------------------------------------- #
+# Intent detection
+# --------------------------------------------------------------------------- #
+
+LOG_RE = re.compile(
+    r"\b(?:spent|spend|paid|pay|bought|buy|cost|deposited|earned|received|withdraw(?:ed)?|transferred)\b"
+)
+AMOUNT_RE = re.compile(r"\$?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:dollars|bucks|usd|naira|k)?", re.I)
+
+
+def detect_intent(text: str, category: str | None, period: str | None) -> str:
+    if any(word in text for word in HELP_WORDS) or text in ("help", "?"):
+        return "help"
+    if len(text.split()) <= 5 and any(re.match(rf"^{greeting}\b", text) for greeting in GREETINGS):
+        return "greeting"
+    if any(word in text for word in THANKS) and len(text.split()) <= 6:
+        return "thanks"
+    if category is None and any(word in text for word in BALANCE_WORDS):
+        return "balance"
+    if "budget" in text:
+        return "budget"
+    if any(word in text for word in ADVICE_WORDS):
+        return "advice"
+    if category is not None and any(word in text for word in SPEND_WORDS + ("on", "cost", "total")):
+        return "category_spending"
+    if any(word in text for word in TOP_WORDS):
+        return "top_spending"
+    if any(word in text for word in INCOME_WORDS):
+        return "income"
+    if any(word in text for word in RECENT_WORDS):
+        return "recent"
+    if any(word in text for word in SPEND_WORDS):
+        return "spending"
+    if any(word in text for word in TREND_WORDS):
+        return "trend"
+    if category is not None and period is not None:
+        return "category_spending"
+    if category is not None:
+        return "category_spending"
+    if any(word in text for word in BALANCE_WORDS):
+        return "balance"
+    return "fallback"
+
+
+def _looks_like_log(text: str) -> bool:
+    if "?" in text:
+        return False
+    if text.startswith(QUESTION_STARTS):
+        return False
+    return bool(LOG_RE.search(text))
+
+
+# --------------------------------------------------------------------------- #
+# Reply builders
+# --------------------------------------------------------------------------- #
+
+
+def _no_data_reply() -> str:
+    return (
+        "You haven't recorded any transactions yet. Add one from the "
+        "Transactions page, or tell me something like: I spent twelve dollars "
+        "on food."
+    )
+
+
+def _reply_balance(scope: dict, context: dict) -> str:
+    totals = context.get("totals") or {}
+    count = totals.get("count", 0)
+    if not count:
+        return _no_data_reply()
+    if scope["period"] == "all":
+        return (
+            f"Your balance is {money(scope['balance'])}. You earned "
+            f"{money(scope['income'])} and spent {money(scope['expenses'])} "
+            f"across {count} transactions."
+        )
+    verb = "left over" if scope["balance"] >= 0 else "short"
+    return (
+        f"In {scope['label']} you earned {money(scope['income'])} and spent "
+        f"{money(scope['expenses'])}, so you finished {money(abs(scope['balance']))} {verb}."
+    )
+
+
+def _reply_income(scope: dict, context: dict) -> str:
+    if not (context.get("totals") or {}).get("count"):
+        return _no_data_reply()
+    if scope["period"] == "all":
+        return f"Your total income is {money(scope['income'])}."
+    return f"Your income {scope['phrase']} was {money(scope['income'])}."
+
+
+def _reply_spending(scope: dict) -> str:
+    rows = scope["rows"]
+    if scope["period"] == "all" and not rows:
+        return _no_data_reply()
+    top = f" Your biggest category was {rows[0]['category']} at {money(rows[0]['total'])}." if rows else ""
+    if scope["period"] == "all":
+        return f"You've spent {money(scope['expenses'])} in total.{top}"
+    return f"You spent {money(scope['expenses'])} {scope['phrase']}.{top}"
+
+
+def _reply_category(scope: dict, category: str, context: dict) -> str:
+    if not (context.get("totals") or {}).get("count"):
+        return _no_data_reply()
+    rows = scope["rows"]
+    match = next((row for row in rows if row.get("category") == category), None)
+    amount = float((match or {}).get("total", 0) or 0)
+    scope_word = "overall" if scope["period"] == "all" else f"{scope['phrase']}"
+
+    if amount <= 0:
+        return f"You haven't spent anything on {category} {scope_word}."
+
+    share = percent(amount, scope["expenses"])
+    share_text = f", that's {share}% of your spending" if share else ""
+    return f"You spent {money(amount)} on {category} {scope_word}{share_text}."
+
+
+def _reply_budget(context: dict, category: str | None) -> str:
+    budgets = context.get("budgets") or []
+    if not budgets:
+        return (
+            "You have no budget set for this month yet. Create one on the "
+            "Budgets page and I'll keep an eye on it for you."
+        )
+
+    if category:
+        entry = next((b for b in budgets if b.get("category") == category), None)
+        if not entry:
+            return f"You don't have a budget for {category} this month. You can set one on the Budgets page."
+        remaining = float(entry.get("remaining", 0) or 0)
+        if remaining < 0:
+            return (
+                f"Your {category} budget is {money(entry.get('limit'))}. You've spent "
+                f"{money(entry.get('spent'))}, which is {money(abs(remaining))} over budget."
+            )
+        return (
+            f"Your {category} budget is {money(entry.get('limit'))}. You've spent "
+            f"{money(entry.get('spent'))}, leaving {money(remaining)}."
+        )
+
+    used = sum(float(b.get("spent", 0) or 0) for b in budgets)
+    limit = sum(float(b.get("limit", 0) or 0) for b in budgets)
+    over = [b for b in budgets if float(b.get("remaining", 0) or 0) < 0]
+
+    head = (
+        f"You've used {money(used)} of your {money(limit)} budget this month, "
+        f"leaving {money(max(limit - used, 0))}."
+    )
+    if over:
+        worst = sorted(over, key=lambda b: float(b.get("remaining", 0)))[0]
+        head += (
+            f" Careful, {worst['category']} is over by "
+            f"{money(abs(float(worst.get('remaining', 0) or 0)))}."
+        )
+    return head
+
+
+def _reply_top(scope: dict) -> str:
+    rows = scope["rows"]
+    if not rows:
+        return _no_data_reply()
+    first = rows[0]
+    share = percent(first["total"], scope["expenses"])
+    share_text = f", or {share}% of your spending" if share else ""
+    head = (
+        f"Your biggest category {scope['phrase']} was {first['category']} "
+        f"at {money(first['total'])}{share_text}."
+    )
+    if len(rows) > 1:
+        head += f" Next was {rows[1]['category']} at {money(rows[1]['total'])}."
+    return head
+
+
+def _reply_recent(context: dict) -> str:
+    recent = context.get("recent") or []
+    if not recent:
+        return _no_data_reply()
+    parts = []
+    for row in recent[:3]:
+        date = str(row.get("date") or "")[:10]
+        description = str(row.get("description") or "").strip()
+        what = f"{description} " if description else ""
+        sign = "" if row.get("type") == "income" else "on "
+        parts.append(f"{date}, {money(row.get('amount'))} {'earned from ' if row.get('type') == 'income' else sign}{what}{row.get('category')}")
+    return "Here are your latest transactions: " + ". ".join(parts) + "."
+
+
+def _reply_trend(context: dict) -> str:
+    monthly = context.get("monthly") or []
+    if len(monthly) < 2:
+        return "I need at least two months of data before I can compare trends."
+    current = monthly[0]
+    previous = monthly[1]
+    diff = float(current.get("expenses", 0) or 0) - float(previous.get("expenses", 0) or 0)
+    direction = "more" if diff > 0 else "less"
+    return (
+        f"You spent {money(current.get('expenses'))} in {month_label(str(current.get('month')))}, "
+        f"which is {money(abs(diff))} {direction} than {month_label(str(previous.get('month')))}. "
+        f"Your income that month was {money(current.get('income'))}."
+    )
+
+
+def _reply_advice(context: dict) -> str:
+    budgets = context.get("budgets") or []
+    monthly = context.get("monthly") or []
+    over = [b for b in budgets if float(b.get("remaining", 0) or 0) < 0]
+
+    if over:
+        worst = sorted(over, key=lambda b: float(b.get("remaining", 0)))[0]
+        return (
+            f"{worst['category']} is {money(abs(float(worst.get('remaining', 0) or 0)))} over budget "
+            f"this month. Cap it for the rest of the month and your other categories will be fine."
+        )
+
+    if monthly:
+        latest = monthly[0]
+        income = float(latest.get("income", 0) or 0)
+        expenses = float(latest.get("expenses", 0) or 0)
+        saved = income - expenses
+        if income > 0:
+            rate = percent(saved, income)
+            if saved > 0:
+                return (
+                    f"You kept {money(saved)} of your income last month, a {rate}% savings rate. "
+                    f"Try pushing it a little higher and you'll build a cushion fast."
+                )
+            return (
+                f"You spent {money(expenses)} against {money(income)} income last month, "
+                f"so you went over by {money(abs(saved))}. Look for one category to trim first."
+            )
+
+    return (
+        "You're within budget right now. Keep logging transactions as they happen "
+        "and I can spot unusual spending for you."
+    )
+
+
+def _reply_greeting(context: dict) -> str:
+    count = (context.get("totals") or {}).get("count", 0)
+    if not count:
+        return "Hi! I'm your finance assistant. Add your first transaction and ask me anything about your money."
+    return (
+        "Hi! I'm your finance assistant. Ask me about your balance, spending, "
+        "budgets or recent transactions."
+    )
+
+
+HELP_REPLY = (
+    "I can tell you your balance, income and spending, spending by category, "
+    "budget status, recent transactions and month to month trends. "
+    "You can also log a transaction by saying: I spent twenty dollars on food."
+)
+
+
+def _reply_fallback(context: dict) -> str:
+    count = (context.get("totals") or {}).get("count", 0)
+    if not count:
+        return _no_data_reply()
+    return (
+        "I didn't quite catch that. Try asking me about your balance, your "
+        "spending by category, your budget or your recent transactions."
+    )
+
+
+def _build_log_action(text: str, context: dict, categories: list[str]) -> dict | None:
+    if not context.get("now") or not _looks_like_log(text):
+        return None
+
+    amount_match = AMOUNT_RE.search(text)
+    if not amount_match:
+        return None
+    try:
+        amount = float(amount_match.group(1).replace(",", ""))
+    except ValueError:
+        return None
+    if amount <= 0:
+        return None
+
+    is_income = any(verb in text for verb in INCOME_LOG_VERBS)
+    category = detect_category(text, categories)
+    if category is None:
+        category = "Income" if is_income else "Other"
+    if is_income:
+        category = "Income" if category in ("Other", "Savings") else category
+
+    date = str((context.get("now") or {}).get("date") or "")
+    if "yesterday" in text and date:
+        try:
+            year, month, day = (int(part) for part in date.split("-"))
+            from datetime import date as date_type, timedelta
+
+            previous = date_type(year, month, day) - timedelta(days=1)
+            date = previous.isoformat()
+        except ValueError:
+            pass
+
+    transaction = {
+        "type": "income" if is_income else "expense",
+        "amount": round(amount, 2),
+        "category": category,
+        "description": "",
+        "date": date,
+    }
+    return {
+        "type": "add_transaction",
+        "transaction": transaction,
+        "reply": (
+            f"I can log that for you: {money(amount)} "
+            f"{'income' if is_income else 'expense'} on {category}, dated {date}. "
+            "Press Add to confirm."
+        ),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Public API
+# --------------------------------------------------------------------------- #
+
+
+def chat_reply(message: str, context: dict | None = None, history: list | None = None) -> dict:
+    """Return a speakable answer (plus optional action) for one message."""
+    context = context or {}
+    history = history or []
+    text = _norm(message)
+
+    if not text:
+        return {
+            "reply": "I didn't hear anything. Ask me about your balance, spending or budgets.",
+            "intent": "fallback",
+            "suggestions": DEFAULT_SUGGESTIONS,
+        }
+
+    categories = list(context.get("categories") or DEFAULT_CATEGORIES)
+    category = detect_category(text, categories)
+    period = detect_period(text, context)
+    has_context = "totals" in context
+
+    # Follow-up like "what about food?" after "how much did I spend this month?"
+    if category is not None and period is None and len(text.split()) <= 5:
+        for turn in reversed(history):
+            if turn.get("role") == "user":
+                period = detect_period(_norm(str(turn.get("content") or "")), context)
+                break
+
+    intent = detect_intent(text, category, period)
+
+    if intent in ("greeting", "thanks", "help") or intent == "fallback":
+        action = None
+    else:
+        action = _build_log_action(text, context, categories)
+        if action is not None:
+            intent = "log_transaction"
+
+    scope_period = _default_period_for(intent, period)
+    scope = _scope(scope_period, context)
+
+    if intent == "log_transaction" and action:
+        return {
+            "reply": action["reply"],
+            "intent": intent,
+            "action": {"type": action["type"], "transaction": action["transaction"]},
+            "suggestions": ["Cancel", "What's my balance?"],
+        }
+
+    if intent == "greeting":
+        reply = _reply_greeting(context)
+    elif intent == "thanks":
+        reply = "You're welcome. Ask me anything else about your money."
+    elif intent == "help":
+        reply = HELP_REPLY
+    elif not has_context and intent not in ("fallback",):
+        reply = (
+            "I don't have any financial data to work with yet. Start the backend "
+            "and I will read your transactions, budgets and totals."
+        )
+    elif intent == "balance":
+        reply = _reply_balance(scope, context)
+    elif intent == "income":
+        reply = _reply_income(scope, context)
+    elif intent == "spending":
+        reply = _reply_spending(scope)
+    elif intent == "category_spending" and category:
+        reply = _reply_category(scope, category, context)
+    elif intent == "budget":
+        reply = _reply_budget(context, category)
+    elif intent == "top_spending":
+        reply = _reply_top(scope)
+    elif intent == "recent":
+        reply = _reply_recent(context)
+    elif intent == "trend":
+        reply = _reply_trend(context)
+    elif intent == "advice":
+        reply = _reply_advice(context)
+    else:
+        reply = _reply_fallback(context)
+
+    suggestions = {
+        "balance": ["How much did I spend this month?", "What's my budget status?", "What did I buy recently?"],
+        "budget": ["How much did I spend on food?", "Am I over budget anywhere?", "Give me some advice"],
+        "category_spending": ["What's my balance?", "What's my budget for that category?", "How does this month compare?"],
+        "spending": ["Where did my money go?", "How does this month compare?", "What's my balance?"],
+        "recent": ["How much did I spend this month?", "What's my balance?", "Am I over budget?"],
+        "advice": ["What's my balance?", "How much did I spend this month?", "Am I over budget?"],
+    }.get(intent, DEFAULT_SUGGESTIONS)
+
+    return {"reply": reply, "intent": intent, "suggestions": suggestions}

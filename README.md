@@ -13,6 +13,8 @@ a local AI assistant for category suggestions and unusual-spending detection.
 - AI category suggestions while adding/editing a transaction
 - AI review of transaction categories
 - Unusual-spending and duplicate detection
+- Interactive voice assistant: ask by voice or text and hear the answer spoken
+  back, dictate a transaction to log it, hands-free follow-up mode
 - Monthly budget tracking with color-coded progress bars
 - Spending charts (bar + doughnut)
 - Dark mode toggle
@@ -88,6 +90,25 @@ On the **Transactions** page, click **AI Review**. The panel shows:
 Review the suggestions, then click **Apply N suggestions**. The backend
 validates each category against the transaction type before updating.
 
+### Voice assistant
+
+Open the **Ask AI** button at the bottom right of any page:
+
+- **Talk** — tap the microphone and ask a question ("What's my balance?",
+  "How much did I spend on food last month?", "Am I over budget?"). Speech is
+  recognised in the browser with the Web Speech API and the reply is spoken
+  back with `speechSynthesis`. Type instead if you prefer — both work.
+- **Log a transaction by voice** — say "I spent twenty dollars on food" and the
+  assistant proposes the entry; nothing is saved until you press **Add**.
+- **Hands-free** — enable it and the assistant listens again right after each
+  answer, so you can keep asking without touching the screen.
+- **Voice replies** can be muted from the panel header; the transcript is kept
+  in the browser (last 40 messages).
+
+The browser does the listening and speaking; the answer itself comes from
+`POST /api/ai/chat`, which builds a financial context (totals, spending by
+category, budgets, recent transactions) and passes it to the AI service.
+
 ### How it works
 
 - Keyword rules handle clear merchants (“Netflix”, “Uber”, “electricity bill”).
@@ -121,16 +142,21 @@ finance-tracker/
 │       ├── pages/
 │       │   └── Transactions.jsx
 │       ├── hooks/
-│       │   └── useAi.js
-│       └── components/transactions/
-│           ├── AiInsights.jsx
-│           ├── TransactionForm.jsx
-│           └── TransactionTable.jsx
+│       │   ├── useAi.js
+│       │   └── useSpeech.js
+│       └── components/
+│           ├── assistant/VoiceAssistant.jsx
+│           └── transactions/
+│               ├── AiInsights.jsx
+│               ├── TransactionForm.jsx
+│               └── TransactionTable.jsx
 └── ai_service/
     ├── server.py
+    ├── chat.py
     ├── categorizer.py
     ├── seed_data.py
     ├── test_categorizer.py
+    ├── test_chat.py
     └── README.md
 ```
 
@@ -153,6 +179,7 @@ finance-tracker/
 | POST | `/api/ai/suggest` | Suggest a category for one transaction |
 | POST | `/api/ai/analyze` | Batch categorisation + anomaly detection |
 | POST | `/api/ai/apply` | Apply accepted category suggestions |
+| POST | `/api/ai/chat` | Conversational answer for the voice/text assistant |
 
 ## Environment
 
@@ -181,7 +208,7 @@ npm run build
 
 # AI service tests
 cd ../ai_service
-python -m unittest -v test_categorizer.py
+python -m unittest -v test_categorizer.py test_chat.py
 ```
 
 ## Notes and limitations

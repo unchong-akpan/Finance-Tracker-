@@ -132,6 +132,20 @@ export const aiApplySchema = z.object({
     .max(500, 'Maximum 500 updates at once'),
 });
 
+export const aiChatSchema = z.object({
+  message: z.string().min(1, 'Message is required').max(500, 'Message must be 500 characters or fewer'),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().max(2000),
+      })
+    )
+    .max(10)
+    .optional()
+    .default([]),
+});
+
 // Validation middleware factory
 export function validate(schema, source = 'body') {
   return (req, res, next) => {

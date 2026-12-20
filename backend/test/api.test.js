@@ -370,3 +370,51 @@ test('GET /auth/me works with valid token', async () => {
   assert.equal(status, 200);
   assert.equal(data.user.email, email);
 });
+
+// ============ AI chat assistant ============
+
+// Auth is required once any user exists, so these tests register their own.
+async function chatRequest(message, extra = {}) {
+  const email = `chat-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.com`;
+  const reg = await api('POST', '/auth/register', { email, password: 'password123' });
+  const auth = { Authorization: `Bearer ${reg.data.token}` };
+  const probe = await api('GET', '/ai/status', null, auth);
+  if (probe.status !== 200) return { probe };
+  return { probe, response: await api('POST', '/ai/chat', { message, ...extra }, auth) };
+}
+
+test('POST /api/ai/chat rejects an empty message', async (t) => {
+  const { probe, response } = await chatRequest('');
+  if (!response) {
+    t.skip(`AI service unavailable (${probe.status})`);
+    return;
+  }
+  assert.equal(response.status, 400);
+  assert.ok(response.data.error);
+});
+
+test('POST /api/ai/chat answers a money question', async (t) => {
+  const { probe, response } = await chatRequest('What is my balance?', { history: [] });
+  if (!response) {
+    t.skip(`AI service unavailable (${probe.status})`);
+    return;
+  }
+  assert.equal(response.status, 200);
+  assert.ok(response.data.reply, 'assistant should reply');
+  assert.ok(response.data.intent, 'assistant should classify an intent');
+  assert.ok(Array.isArray(response.data.suggestions));
+});
+
+test('POST /api/ai/chat can propose logging a transaction', async (t) => {
+  const { probe, response } = await chatRequest('I spent 25 dollars on food');
+  if (!response) {
+    t.skip(`AI service unavailable (${probe.status})`);
+    return;
+  }
+  assert.equal(response.status, 200);
+  assert.equal(response.data.intent, 'log_transaction');
+  assert.equal(response.data.action.type, 'add_transaction');
+  assert.equal(response.data.action.transaction.type, 'expense');
+  assert.equal(response.data.action.transaction.amount, 25);
+  assert.match(response.data.action.transaction.date, /^\d{4}-\d{2}-\d{2}$/);
+});
