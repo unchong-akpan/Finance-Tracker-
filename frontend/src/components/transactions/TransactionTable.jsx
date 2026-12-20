@@ -1,6 +1,7 @@
 import { TableSkeleton } from '../ui/Skeleton';
 import { ErrorState } from '../ui/EmptyState';
 import { formatSigned } from '../../lib/format';
+import { useCurrency } from '../../lib/currency';
 
 const COLUMNS = [
   { key: 'date', label: 'Date', align: 'left', className: '' },
@@ -48,6 +49,8 @@ export function TransactionTable({
   onSort,
   aiInsights = {},
 }) {
+  const { code: currency } = useCurrency();
+
   if (loading) return <TableSkeleton />;
 
   if (error) {
@@ -108,8 +111,7 @@ export function TransactionTable({
           <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
             {list.map((t) => {
               const insight = aiInsights[t.id];
-              const hasSuggestion =
-                insight && insight.differs && insight.confidence >= 0.65;
+              const hasSuggestion = insight && insight.differs && insight.confidence >= 0.65;
 
               return (
                 <tr key={t.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/50">
@@ -153,7 +155,7 @@ export function TransactionTable({
                         : 'text-red-600 dark:text-red-400'
                     }`}
                   >
-                    {formatSigned(t.amount, t.type)}
+                    {formatSigned(t.amount, t.type, currency)}
                     {insight?.is_anomaly && (
                       <span
                         title={insight.anomaly_reason || 'Unusual spending'}

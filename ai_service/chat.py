@@ -284,13 +284,17 @@ MONTH_NAMES = (
 )
 
 
-def money(value: Any) -> str:
-    """Format a number as $1,234.56 (matches the frontend formatter)."""
+CURRENCY_SYMBOLS = {"USD": "$", "NGN": "₦"}
+
+
+def money(value: Any, currency: str | None = "USD") -> str:
+    """Format a number in the chosen display currency: $1,234.56 / ₦1,234.56."""
     try:
         number = float(value or 0)
     except (TypeError, ValueError):
         number = 0.0
-    return f"${number:,.2f}"
+    symbol = CURRENCY_SYMBOLS.get(str(currency or "USD").upper(), "$")
+    return f"{symbol}{number:,.2f}"
 
 
 def percent(part: Any, whole: Any) -> int:
@@ -401,6 +405,7 @@ def _scope(period: str | None, context: dict) -> dict:
         return {
             "period": "all",
             "phrase": "overall",
+            "currency": context.get("currency"),
             "income": totals.get("income", 0),
             "expenses": totals.get("expenses", 0),
             "balance": totals.get("balance", 0),
@@ -414,6 +419,7 @@ def _scope(period: str | None, context: dict) -> dict:
         "period": ym,
         "phrase": f"in {label}",
         "label": label,
+        "currency": context.get("currency"),
         "income": match.get("income", 0),
         "expenses": match.get("expenses", 0),
         "balance": float(match.get("income", 0) or 0) - float(match.get("expenses", 0) or 0),
@@ -497,43 +503,51 @@ def _no_data_reply() -> str:
 def _reply_balance(scope: dict, context: dict) -> str:
     totals = context.get("totals") or {}
     count = totals.get("count", 0)
+    cur = context.get("currency")
     if not count:
         return _no_data_reply()
     if scope["period"] == "all":
         return (
-            f"Your balance is {money(scope['balance'])}. You earned "
-            f"{money(scope['income'])} and spent {money(scope['expenses'])} "
+            f"Your balance is {money(scope['balance'], cur)}. You earned "
+            f"{money(scope['income'], cur)} and spent {money(scope['expenses'], cur)} "
             f"across {count} transactions."
         )
     verb = "left over" if scope["balance"] >= 0 else "short"
     return (
-        f"In {scope['label']} you earned {money(scope['income'])} and spent "
-        f"{money(scope['expenses'])}, so you finished {money(abs(scope['balance']))} {verb}."
+        f"In {scope['label']} you earned {money(scope['income'], cur)} and spent "
+        f"{money(scope['expenses'], cur)}, so you finished {money(abs(scope['balance']), cur)} {verb}."
     )
 
 
 def _reply_income(scope: dict, context: dict) -> str:
     if not (context.get("totals") or {}).get("count"):
         return _no_data_reply()
+    cur = context.get("currency")
     if scope["period"] == "all":
-        return f"Your total income is {money(scope['income'])}."
-    return f"Your income {scope['phrase']} was {money(scope['income'])}."
+        return f"Your total income is {money(scope['income'], cur)}."
+    return f"Your income {scope['phrase']} was {money(scope['income'], cur)}."
 
 
 def _reply_spending(scope: dict) -> str:
     rows = scope["rows"]
+    cur = scope.get("currency")
     if scope["period"] == "all" and not rows:
         return _no_data_reply()
-    top = f" Your biggest category was {rows[0]['category']} at {money(rows[0]['total'])}." if rows else ""
+    top = (
+        f" Your biggest category was {rows[0]['category']} at {money(rows[0]['total'], cur)}."
+        if rows
+        else ""
+    )
     if scope["period"] == "all":
-        return f"You've spent {money(scope['expenses'])} in total.{top}"
-    return f"You spent {money(scope['expenses'])} {scope['phrase']}.{top}"
+        return f"You've spent {money(scope['expenses'], cur)} in total.{top}"
+    return f"You spent {money(scope['expenses'], cur)} {scope['phrase']}.{top}"
 
 
 def _reply_category(scope: dict, category: str, context: dict) -> str:
     if not (context.get("totals") or {}).get("count"):
         return _no_data_reply()
     rows = scope["rows"]
+    cur = context.get("currency")
     match = next((row for row in rows if row.get("category") == category), None)
     amount = float((match or {}).get("total", 0) or 0)
     scope_word = "overall" if scope["period"] == "all" else f"{scope['phrase']}"
@@ -543,11 +557,12 @@ def _reply_category(scope: dict, category: str, context: dict) -> str:
 
     share = percent(amount, scope["expenses"])
     share_text = f", that's {share}% of your spending" if share else ""
-    return f"You spent {money(amount)} on {category} {scope_word}{share_text}."
+    return f"You spent {money(amount, cur)} on {category} {scope_word}{share_text}."
 
 
 def _reply_budget(context: dict, category: str | None) -> str:
     budgets = context.get("budgets") or []
+    cur = context.get("currency")
     if not budgets:
         return (
             "You have no budget set for this month yet. Create one on the "
@@ -561,12 +576,12 @@ def _reply_budget(context: dict, category: str | None) -> str:
         remaining = float(entry.get("remaining", 0) or 0)
         if remaining < 0:
             return (
-                f"Your {category} budget is {money(entry.get('limit'))}. You've spent "
-                f"{money(entry.get('spent'))}, which is {money(abs(remaining))} over budget."
+                f"Your {category} budget is {money(entry.get('limit'), cur)}. You've spent "
+                f"{money(entry.get('spent'), cur)}, which is {money(abs(remaining), cur)} over budget."
             )
         return (
-            f"Your {category} budget is {money(entry.get('limit'))}. You've spent "
-            f"{money(entry.get('spent'))}, leaving {money(remaining)}."
+            f"Your {category} budget is {money(entry.get('limit'), cur)}. You've spent "
+            f"{money(entry.get('spent'), cur)}, leaving {money(remaining, cur)}."
         )
 
     used = sum(float(b.get("spent", 0) or 0) for b in budgets)
@@ -574,20 +589,21 @@ def _reply_budget(context: dict, category: str | None) -> str:
     over = [b for b in budgets if float(b.get("remaining", 0) or 0) < 0]
 
     head = (
-        f"You've used {money(used)} of your {money(limit)} budget this month, "
-        f"leaving {money(max(limit - used, 0))}."
+        f"You've used {money(used, cur)} of your {money(limit, cur)} budget this month, "
+        f"leaving {money(max(limit - used, 0), cur)}."
     )
     if over:
         worst = sorted(over, key=lambda b: float(b.get("remaining", 0)))[0]
         head += (
             f" Careful, {worst['category']} is over by "
-            f"{money(abs(float(worst.get('remaining', 0) or 0)))}."
+            f"{money(abs(float(worst.get('remaining', 0) or 0)), cur)}."
         )
     return head
 
 
 def _reply_top(scope: dict) -> str:
     rows = scope["rows"]
+    cur = scope.get("currency")
     if not rows:
         return _no_data_reply()
     first = rows[0]
@@ -595,15 +611,16 @@ def _reply_top(scope: dict) -> str:
     share_text = f", or {share}% of your spending" if share else ""
     head = (
         f"Your biggest category {scope['phrase']} was {first['category']} "
-        f"at {money(first['total'])}{share_text}."
+        f"at {money(first['total'], cur)}{share_text}."
     )
     if len(rows) > 1:
-        head += f" Next was {rows[1]['category']} at {money(rows[1]['total'])}."
+        head += f" Next was {rows[1]['category']} at {money(rows[1]['total'], cur)}."
     return head
 
 
 def _reply_recent(context: dict) -> str:
     recent = context.get("recent") or []
+    cur = context.get("currency")
     if not recent:
         return _no_data_reply()
     parts = []
@@ -612,12 +629,16 @@ def _reply_recent(context: dict) -> str:
         description = str(row.get("description") or "").strip()
         what = f"{description} " if description else ""
         sign = "" if row.get("type") == "income" else "on "
-        parts.append(f"{date}, {money(row.get('amount'))} {'earned from ' if row.get('type') == 'income' else sign}{what}{row.get('category')}")
+        parts.append(
+            f"{date}, {money(row.get('amount'), cur)} "
+            f"{'earned from ' if row.get('type') == 'income' else sign}{what}{row.get('category')}"
+        )
     return "Here are your latest transactions: " + ". ".join(parts) + "."
 
 
 def _reply_trend(context: dict) -> str:
     monthly = context.get("monthly") or []
+    cur = context.get("currency")
     if len(monthly) < 2:
         return "I need at least two months of data before I can compare trends."
     current = monthly[0]
@@ -625,21 +646,22 @@ def _reply_trend(context: dict) -> str:
     diff = float(current.get("expenses", 0) or 0) - float(previous.get("expenses", 0) or 0)
     direction = "more" if diff > 0 else "less"
     return (
-        f"You spent {money(current.get('expenses'))} in {month_label(str(current.get('month')))}, "
-        f"which is {money(abs(diff))} {direction} than {month_label(str(previous.get('month')))}. "
-        f"Your income that month was {money(current.get('income'))}."
+        f"You spent {money(current.get('expenses'), cur)} in {month_label(str(current.get('month')))}, "
+        f"which is {money(abs(diff), cur)} {direction} than {month_label(str(previous.get('month')))}. "
+        f"Your income that month was {money(current.get('income'), cur)}."
     )
 
 
 def _reply_advice(context: dict) -> str:
     budgets = context.get("budgets") or []
     monthly = context.get("monthly") or []
+    cur = context.get("currency")
     over = [b for b in budgets if float(b.get("remaining", 0) or 0) < 0]
 
     if over:
         worst = sorted(over, key=lambda b: float(b.get("remaining", 0)))[0]
         return (
-            f"{worst['category']} is {money(abs(float(worst.get('remaining', 0) or 0)))} over budget "
+            f"{worst['category']} is {money(abs(float(worst.get('remaining', 0) or 0)), cur)} over budget "
             f"this month. Cap it for the rest of the month and your other categories will be fine."
         )
 
@@ -652,12 +674,12 @@ def _reply_advice(context: dict) -> str:
             rate = percent(saved, income)
             if saved > 0:
                 return (
-                    f"You kept {money(saved)} of your income last month, a {rate}% savings rate. "
+                    f"You kept {money(saved, cur)} of your income last month, a {rate}% savings rate. "
                     f"Try pushing it a little higher and you'll build a cushion fast."
                 )
             return (
-                f"You spent {money(expenses)} against {money(income)} income last month, "
-                f"so you went over by {money(abs(saved))}. Look for one category to trim first."
+                f"You spent {money(expenses, cur)} against {money(income, cur)} income last month, "
+                f"so you went over by {money(abs(saved), cur)}. Look for one category to trim first."
             )
 
     return (
@@ -732,11 +754,12 @@ def _build_log_action(text: str, context: dict, categories: list[str]) -> dict |
         "description": "",
         "date": date,
     }
+    cur = context.get("currency")
     return {
         "type": "add_transaction",
         "transaction": transaction,
         "reply": (
-            f"I can log that for you: {money(amount)} "
+            f"I can log that for you: {money(amount, cur)} "
             f"{'income' if is_income else 'expense'} on {category}, dated {date}. "
             "Press Add to confirm."
         ),

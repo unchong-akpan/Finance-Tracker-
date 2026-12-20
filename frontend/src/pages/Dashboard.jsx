@@ -11,8 +11,10 @@ import { MonthlyTrendChart } from '../components/stats/MonthlyTrendChart';
 import { TransactionListSkeleton } from '../components/ui/Skeleton';
 import { ErrorState, EmptyState } from '../components/ui/EmptyState';
 import { formatCurrency, formatSigned } from '../lib/format';
+import { useCurrency } from '../lib/currency';
 
 export default function Dashboard() {
+  const { code: currency } = useCurrency();
   const currentMonth = format(new Date(), 'yyyy-MM');
 
   const {
@@ -49,19 +51,19 @@ export default function Dashboard() {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <StatCard
           label="Total Income"
-          value={formatCurrency(summary.income)}
+          value={formatCurrency(summary.income, currency)}
           color="green"
           loading={loading}
         />
         <StatCard
           label="Total Expenses"
-          value={formatCurrency(summary.expenses)}
+          value={formatCurrency(summary.expenses, currency)}
           color="red"
           loading={loading}
         />
         <StatCard
           label="Balance"
-          value={formatCurrency(summary.balance)}
+          value={formatCurrency(summary.balance, currency)}
           color={summary.balance >= 0 ? 'green' : 'red'}
           loading={loading}
         />
@@ -96,7 +98,7 @@ export default function Dashboard() {
                 <p
                   className={`font-semibold ${t.type === 'income' ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}
                 >
-                  {formatSigned(t.amount, t.type)}
+                  {formatSigned(t.amount, t.type, currency)}
                 </p>
               </div>
             ))}

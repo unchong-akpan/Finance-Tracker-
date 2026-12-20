@@ -14,6 +14,7 @@ import Recurring from './pages/Recurring';
 import History from './pages/History';
 import Login from './pages/Login';
 import VoiceAssistant from './components/assistant/VoiceAssistant';
+import { useCurrency } from './lib/currency';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard' },
@@ -62,6 +63,7 @@ function ScrollToTop() {
 
 function AppContent() {
   const [dark, setDark] = useState(() => localStorage.getItem('theme') === 'dark');
+  const { code: currency, setCurrency } = useCurrency();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [user, setUser] = useState(() => {
     try {
@@ -155,6 +157,20 @@ function AppContent() {
                     {user.name || user.email}
                   </span>
                 )}
+
+                <label htmlFor="currency-select" className="sr-only">
+                  Display currency
+                </label>
+                <select
+                  id="currency-select"
+                  value={currency}
+                  onChange={(event) => setCurrency(event.target.value)}
+                  title="Display currency"
+                  className="rounded-lg bg-gray-100 dark:bg-gray-700 px-2 py-1.5 text-sm text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600 transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="NGN">₦ NGN</option>
+                  <option value="USD">$ USD</option>
+                </select>
 
                 <button
                   onClick={() => setDark(!dark)}

@@ -134,6 +134,7 @@ export const aiApplySchema = z.object({
 
 export const aiChatSchema = z.object({
   message: z.string().min(1, 'Message is required').max(500, 'Message must be 500 characters or fewer'),
+  currency: z.enum(['NGN', 'USD']).optional().default('USD'),
   history: z
     .array(
       z.object({

@@ -18,6 +18,8 @@ a local AI assistant for category suggestions and unusual-spending detection.
 - Monthly budget tracking with color-coded progress bars
 - Spending charts (bar + doughnut)
 - Dark mode toggle
+- Currency display switch: Nigerian naira (₦ NGN) or US dollar ($ USD) —
+  applied across the UI, activity labels and the assistant's spoken answers
 - JWT authentication (when users are registered)
 - Local SQLite storage (WAL mode)
 - Lightweight Node + Python architecture, no paid AI API
@@ -116,6 +118,7 @@ answers the question while *"open the budget"* navigates.
 The browser does the listening and speaking; the answer itself comes from
 `POST /api/ai/chat`, which builds a financial context (totals, spending by
 category, budgets, recent transactions) and passes it to the AI service.
+Amounts are spoken in the currency chosen in the header (₦ or $).
 
 ### How it works
 

@@ -16,6 +16,7 @@ import { ConfirmModal } from '../components/ui/Modal';
 import { useToast } from '../components/ui/Toast';
 import { logActivity } from '../lib/activity';
 import { formatSigned, ordinal } from '../lib/format';
+import { useCurrency } from '../lib/currency';
 
 const inputClass =
   'w-full border dark:border-gray-600 rounded-lg px-3 py-2 bg-white dark:bg-gray-700 text-gray-900 dark:text-white';
@@ -31,6 +32,7 @@ const emptyForm = {
 
 export default function Recurring() {
   const toast = useToast();
+  const { code: currency } = useCurrency();
   const queryClient = useQueryClient();
   const [showForm, setShowForm] = useState(false);
   const [formData, setFormData] = useState(emptyForm);
@@ -56,7 +58,7 @@ export default function Recurring() {
       logActivity({
         action: 'create',
         entity: 'recurring',
-        label: `${formData.type === 'income' ? '+' : '-'}$${amount.toFixed(2)} ${formData.category}`,
+        label: `${formatSigned(amount, formData.type, currency)} ${formData.category}`,
         detail: `Day ${formData.day_of_month}`,
       });
       toast.success('Recurring rule saved');
@@ -78,7 +80,7 @@ export default function Recurring() {
       Array.isArray(old) ? old.filter((x) => x.id !== id) : old
     );
 
-    const label = `${r.type === 'income' ? '+' : '-'}$${r.amount.toFixed(2)} ${r.category}`;
+    const label = `${formatSigned(r.amount, r.type, currency)} ${r.category}`;
     toast.undo({
       message: `Deleted ${label} rule`,
       duration: 5000,
@@ -291,7 +293,7 @@ export default function Recurring() {
                     <td
                       className={`px-4 sm:px-6 py-4 whitespace-nowrap text-sm font-semibold text-right ${r.type === 'income' ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}
                     >
-                      {formatSigned(r.amount, r.type)}
+                      {formatSigned(r.amount, r.type, currency)}
                     </td>
                     <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-right text-sm">
                       <button

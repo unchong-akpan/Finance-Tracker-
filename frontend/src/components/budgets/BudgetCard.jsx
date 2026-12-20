@@ -1,4 +1,5 @@
 import { formatCurrency } from '../../lib/format';
+import { useCurrency } from '../../lib/currency';
 
 function getProgressColor(percent) {
   if (percent >= 100) return 'bg-red-500';
@@ -7,6 +8,7 @@ function getProgressColor(percent) {
 }
 
 export function BudgetCard({ budget, spent = 0, onDelete }) {
+  const { code: currency } = useCurrency();
   const used = spent;
   const percent = budget.amount > 0 ? (used / budget.amount) * 100 : 0;
   const remaining = budget.amount - used;
@@ -29,9 +31,11 @@ export function BudgetCard({ budget, spent = 0, onDelete }) {
 
       <div className="mb-2">
         <div className="flex justify-between text-sm">
-          <span className="text-gray-600 dark:text-gray-400">{formatCurrency(used)} spent</span>
+          <span className="text-gray-600 dark:text-gray-400">
+            {formatCurrency(used, currency)} spent
+          </span>
           <span className="font-medium text-gray-900 dark:text-white">
-            {formatCurrency(budget.amount)}
+            {formatCurrency(budget.amount, currency)}
           </span>
         </div>
       </div>
@@ -47,11 +51,11 @@ export function BudgetCard({ budget, spent = 0, onDelete }) {
         <p className="text-xs text-gray-500 dark:text-gray-400">{Math.round(percent)}% used</p>
         {remaining < 0 ? (
           <p className="text-xs font-medium text-red-600 dark:text-red-400">
-            {formatCurrency(Math.abs(remaining))} over budget
+            {formatCurrency(Math.abs(remaining), currency)} over budget
           </p>
         ) : (
           <p className="text-xs text-gray-500 dark:text-gray-400">
-            {formatCurrency(remaining)} left
+            {formatCurrency(remaining, currency)} left
           </p>
         )}
       </div>

@@ -3,6 +3,8 @@ import { useMutation } from '@tanstack/react-query';
 import { transactions } from '../../api';
 import { Modal } from '../ui/Modal';
 import { useToast } from '../ui/Toast';
+import { formatCurrency } from '../../lib/format';
+import { useCurrency } from '../../lib/currency';
 
 function parseCSV(text) {
   const lines = text.trim().split(/\r?\n/);
@@ -33,7 +35,10 @@ function parseCSV(text) {
   };
 
   const headers = parseLine(lines[0]);
-  const rows = lines.slice(1).filter((l) => l.trim()).map(parseLine);
+  const rows = lines
+    .slice(1)
+    .filter((l) => l.trim())
+    .map(parseLine);
   return { headers, rows };
 }
 
@@ -96,10 +101,17 @@ function guessColumn(headers, fieldName) {
 
 export function ImportButton({ onImported }) {
   const toast = useToast();
+  const { code: currency } = useCurrency();
   const fileRef = useRef(null);
   const [open, setOpen] = useState(false);
   const [parsed, setParsed] = useState(null);
-  const [mapping, setMapping] = useState({ date: -1, description: -1, amount: -1, category: -1, type: -1 });
+  const [mapping, setMapping] = useState({
+    date: -1,
+    description: -1,
+    amount: -1,
+    category: -1,
+    type: -1,
+  });
   const [fileName, setFileName] = useState('');
 
   const importMutation = useMutation({
@@ -154,7 +166,8 @@ export function ImportButton({ onImported }) {
         let type;
         if (mapping.type >= 0 && row[mapping.type]) {
           const t = row[mapping.type].toLowerCase();
-          type = t.includes('income') || t.includes('credit') || t.includes('in') ? 'income' : 'expense';
+          type =
+            t.includes('income') || t.includes('credit') || t.includes('in') ? 'income' : 'expense';
         } else {
           type = rawAmount < 0 ? 'expense' : 'income';
         }
@@ -185,8 +198,19 @@ export function ImportButton({ onImported }) {
         onClick={() => setOpen(true)}
         className="inline-flex items-center gap-2 px-4 py-2 border dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-600 text-sm font-medium"
       >
-        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+        <svg
+          className="w-4 h-4"
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          aria-hidden="true"
+        >
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeWidth={2}
+            d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"
+          />
         </svg>
         Import CSV
       </button>
@@ -196,7 +220,8 @@ export function ImportButton({ onImported }) {
           {!parsed ? (
             <div>
               <p className="text-sm text-gray-600 dark:text-gray-300 mb-3">
-                Upload a CSV file with columns: <strong>date</strong>, <strong>description</strong>, <strong>amount</strong>, <strong>category</strong>
+                Upload a CSV file with columns: <strong>date</strong>, <strong>description</strong>,{' '}
+                <strong>amount</strong>, <strong>category</strong>
               </p>
               <input
                 ref={fileRef}
@@ -207,9 +232,11 @@ export function ImportButton({ onImported }) {
                 className="block w-full text-sm text-gray-600 dark:text-gray-300 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-indigo-50 file:text-indigo-700 dark:file:bg-indigo-900/30 dark:file:text-indigo-300 hover:file:bg-indigo-100 dark:hover:file:bg-indigo-900/50"
               />
               <div className="mt-3 p-3 bg-gray-50 dark:bg-gray-700/50 rounded-lg">
-                <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">Expected format:</p>
+                <p className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">
+                  Expected format:
+                </p>
                 <pre className="text-xs text-gray-600 dark:text-gray-300 overflow-x-auto">
-{`date,description,amount,category
+                  {`date,description,amount,category
 2026-10-01,Salary,3000,Income
 2026-10-05,Groceries,-80,Food & Dining`}
                 </pre>
@@ -223,7 +250,10 @@ export function ImportButton({ onImported }) {
                   <p className="text-xs text-gray-500 dark:text-gray-400">
                     {totalRows} rows found, <strong>{validRows.length} valid</strong>
                     {validRows.length < totalRows && (
-                      <span className="text-amber-600 dark:text-amber-400"> ({totalRows - validRows.length} skipped — missing/invalid data)</span>
+                      <span className="text-amber-600 dark:text-amber-400">
+                        {' '}
+                        ({totalRows - validRows.length} skipped — missing/invalid data)
+                      </span>
                     )}
                   </p>
                 </div>
@@ -244,13 +274,17 @@ export function ImportButton({ onImported }) {
                     </label>
                     <select
                       value={mapping[field]}
-                      onChange={(e) => setMapping((m) => ({ ...m, [field]: Number(e.target.value) }))}
+                      onChange={(e) =>
+                        setMapping((m) => ({ ...m, [field]: Number(e.target.value) }))
+                      }
                       aria-label={`Map ${field} column`}
                       className="w-full text-xs border dark:border-gray-600 rounded px-2 py-1.5 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                     >
                       <option value={-1}>— none —</option>
                       {parsed.headers.map((h, i) => (
-                        <option key={i} value={i}>{h}</option>
+                        <option key={i} value={i}>
+                          {h}
+                        </option>
                       ))}
                     </select>
                   </div>
@@ -264,11 +298,21 @@ export function ImportButton({ onImported }) {
                     <table className="w-full text-xs">
                       <thead className="bg-gray-50 dark:bg-gray-700 sticky top-0">
                         <tr>
-                          <th className="px-3 py-2 text-left font-medium text-gray-600 dark:text-gray-300">Date</th>
-                          <th className="px-3 py-2 text-left font-medium text-gray-600 dark:text-gray-300">Type</th>
-                          <th className="px-3 py-2 text-left font-medium text-gray-600 dark:text-gray-300">Amount</th>
-                          <th className="px-3 py-2 text-left font-medium text-gray-600 dark:text-gray-300">Category</th>
-                          <th className="px-3 py-2 text-left font-medium text-gray-600 dark:text-gray-300">Description</th>
+                          <th className="px-3 py-2 text-left font-medium text-gray-600 dark:text-gray-300">
+                            Date
+                          </th>
+                          <th className="px-3 py-2 text-left font-medium text-gray-600 dark:text-gray-300">
+                            Type
+                          </th>
+                          <th className="px-3 py-2 text-left font-medium text-gray-600 dark:text-gray-300">
+                            Amount
+                          </th>
+                          <th className="px-3 py-2 text-left font-medium text-gray-600 dark:text-gray-300">
+                            Category
+                          </th>
+                          <th className="px-3 py-2 text-left font-medium text-gray-600 dark:text-gray-300">
+                            Description
+                          </th>
                         </tr>
                       </thead>
                       <tbody>
@@ -276,13 +320,21 @@ export function ImportButton({ onImported }) {
                           <tr key={i} className="border-t dark:border-gray-700">
                             <td className="px-3 py-1.5 text-gray-900 dark:text-white">{t.date}</td>
                             <td className="px-3 py-1.5">
-                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${t.type === 'income' ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300' : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'}`}>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${t.type === 'income' ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300' : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'}`}
+                              >
                                 {t.type}
                               </span>
                             </td>
-                            <td className="px-3 py-1.5 text-gray-900 dark:text-white">${t.amount.toFixed(2)}</td>
-                            <td className="px-3 py-1.5 text-gray-600 dark:text-gray-300">{t.category}</td>
-                            <td className="px-3 py-1.5 text-gray-600 dark:text-gray-300 max-w-40 truncate">{t.description}</td>
+                            <td className="px-3 py-1.5 text-gray-900 dark:text-white">
+                              {formatCurrency(t.amount, currency)}
+                            </td>
+                            <td className="px-3 py-1.5 text-gray-600 dark:text-gray-300">
+                              {t.category}
+                            </td>
+                            <td className="px-3 py-1.5 text-gray-600 dark:text-gray-300 max-w-40 truncate">
+                              {t.description}
+                            </td>
                           </tr>
                         ))}
                       </tbody>

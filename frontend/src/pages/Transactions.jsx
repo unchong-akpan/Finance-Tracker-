@@ -19,6 +19,8 @@ import { Pagination } from '../components/ui/Pagination';
 import { useToast } from '../components/ui/Toast';
 import { useAnalyzeTransactions, useApplyAiSuggestions } from '../hooks/useAi';
 import { logActivity } from '../lib/activity';
+import { formatSigned } from '../lib/format';
+import { useCurrency } from '../lib/currency';
 
 const emptyForm = {
   type: 'expense',
@@ -32,6 +34,7 @@ const emptyFilter = { q: '', type: '', category: '', start_date: '', end_date: '
 
 export default function Transactions() {
   const toast = useToast();
+  const { code: currency } = useCurrency();
   const queryClient = useQueryClient();
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -175,7 +178,7 @@ export default function Transactions() {
         logActivity({
           action: 'update',
           entity: 'transaction',
-          label: `${payload.type === 'income' ? '+' : '-'}$${payload.amount.toFixed(2)} ${payload.category}`,
+          label: `${formatSigned(payload.amount, payload.type, currency)} ${payload.category}`,
           detail: payload.description,
         });
         toast.success('Transaction updated');
@@ -184,7 +187,7 @@ export default function Transactions() {
         logActivity({
           action: 'create',
           entity: 'transaction',
-          label: `${payload.type === 'income' ? '+' : '-'}$${payload.amount.toFixed(2)} ${payload.category}`,
+          label: `${formatSigned(payload.amount, payload.type, currency)} ${payload.category}`,
           detail: payload.description,
         });
         toast.success('Transaction added');
@@ -222,7 +225,7 @@ export default function Transactions() {
     );
     if (editingId === id) closeForm();
 
-    const label = `${t.type === 'income' ? '+' : '-'}$${t.amount.toFixed(2)} ${t.category}`;
+    const label = `${formatSigned(t.amount, t.type, currency)} ${t.category}`;
     toast.undo({
       message: `Deleted ${label}`,
       duration: 5000,
@@ -271,10 +274,11 @@ export default function Transactions() {
           disabled={analyzeAi.isPending || !filteredList.length}
           className="border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-900/20 px-4 py-2 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition disabled:opacity-50 disabled:cursor-not-allowed font-medium"
         >
-          <span aria-hidden="true">✦</span>{' '}
-          {analyzeAi.isPending ? 'Analysing…' : 'AI Review'}
+          <span aria-hidden="true">✦</span> {analyzeAi.isPending ? 'Analysing…' : 'AI Review'}
         </button>
-        <ImportButton onImported={() => queryClient.invalidateQueries({ queryKey: transactionKeys.all })} />
+        <ImportButton
+          onImported={() => queryClient.invalidateQueries({ queryKey: transactionKeys.all })}
+        />
         <button
           onClick={exportCsv}
           disabled={!filteredList.length}

@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ai } from '../api';
 import { transactionKeys } from './useTransactions';
+import { useCurrency } from '../lib/currency';
 
 export function useAnalyzeTransactions() {
   return useMutation({
@@ -28,7 +29,9 @@ export function useSuggestCategory() {
 }
 
 export function useChat() {
+  const { code: currency } = useCurrency();
   return useMutation({
-    mutationFn: ({ message, history = [] }) => ai.chat(message, history).then((res) => res.data),
+    mutationFn: ({ message, history = [] }) =>
+      ai.chat(message, history, currency).then((res) => res.data),
   });
 }

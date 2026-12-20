@@ -11,9 +11,12 @@ import { ErrorState, EmptyState } from '../components/ui/EmptyState';
 import { ConfirmModal } from '../components/ui/Modal';
 import { useToast } from '../components/ui/Toast';
 import { logActivity } from '../lib/activity';
+import { formatCurrency } from '../lib/format';
+import { useCurrency } from '../lib/currency';
 
 export default function Budgets() {
   const toast = useToast();
+  const { code: currency } = useCurrency();
   const queryClient = useQueryClient();
   const [showForm, setShowForm] = useState(false);
   const [month, setMonth] = useState(() => format(new Date(), 'yyyy-MM'));
@@ -42,7 +45,7 @@ export default function Budgets() {
       logActivity({
         action: 'create',
         entity: 'budget',
-        label: `${formData.category} $${amount.toFixed(2)}`,
+        label: `${formData.category} ${formatCurrency(amount, currency)}`,
         detail: formData.month,
       });
       toast.success('Budget saved');
@@ -65,7 +68,7 @@ export default function Budgets() {
       Array.isArray(old) ? old.filter((x) => x.id !== id) : old
     );
 
-    const label = `${b.category} $${b.amount.toFixed(2)}`;
+    const label = `${b.category} ${formatCurrency(b.amount, currency)}`;
     toast.undo({
       message: `Deleted ${label} budget`,
       duration: 5000,

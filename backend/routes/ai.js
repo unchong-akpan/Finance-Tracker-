@@ -72,7 +72,7 @@ function todayIso() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function buildChatContext() {
+function buildChatContext(currency = 'USD') {
   const month = isoMonth(0);
   const totals = { income: 0, expenses: 0, balance: 0, count: 0 };
 
@@ -169,6 +169,7 @@ function buildChatContext() {
 
   return {
     now: { date: todayIso(), month, label: month },
+    currency,
     totals,
     month: { label: month, ...monthTotals },
     by_category: byCategory,
@@ -273,7 +274,7 @@ router.post('/chat', validate(aiChatSchema), async (req, res) => {
       body: {
         message: req.body.message,
         history: req.body.history,
-        context: buildChatContext(),
+        context: buildChatContext(req.body.currency),
       },
     });
     res.json(data);

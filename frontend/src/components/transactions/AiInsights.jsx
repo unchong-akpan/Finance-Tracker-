@@ -1,4 +1,5 @@
 import { formatSigned } from '../../lib/format';
+import { useCurrency } from '../../lib/currency';
 
 function ConfidenceBadge({ value }) {
   const percent = Math.round((value || 0) * 100);
@@ -9,12 +10,12 @@ function ConfidenceBadge({ value }) {
         ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
         : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300';
 
-  return (
-    <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${tone}`}>{percent}%</span>
-  );
+  return <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${tone}`}>{percent}%</span>;
 }
 
 export function AiInsights({ result, loading, error, applying, onApply, onDismiss, onRetry }) {
+  const { code: currency } = useCurrency();
+
   if (loading) {
     return (
       <section
@@ -39,8 +40,8 @@ export function AiInsights({ result, loading, error, applying, onApply, onDismis
             <h3 className="font-semibold text-red-700 dark:text-red-300">AI review failed</h3>
             <p className="text-sm text-red-600 dark:text-red-400 mt-1">{error}</p>
             <p className="text-xs text-red-500 dark:text-red-400/80 mt-2">
-              The AI service runs separately. Start it with <code>npm run ai</code> from the
-              project root.
+              The AI service runs separately. Start it with <code>npm run ai</code> from the project
+              root.
             </p>
           </div>
           <div className="flex gap-3 shrink-0">
@@ -69,9 +70,7 @@ export function AiInsights({ result, loading, error, applying, onApply, onDismis
 
   if (!result) return null;
 
-  const suggestions = result.results.filter(
-    (item) => item.differs && item.confidence >= 0.65
-  );
+  const suggestions = result.results.filter((item) => item.differs && item.confidence >= 0.65);
   const anomalies = result.results.filter((item) => item.is_anomaly);
   const summary = result.summary || {};
 
@@ -86,9 +85,9 @@ export function AiInsights({ result, loading, error, applying, onApply, onDismis
             <span aria-hidden="true">✦</span> AI Insights
           </h3>
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-            Reviewed {summary.total ?? result.results.length} transactions ·{' '}
-            {suggestions.length} category suggestion{suggestions.length === 1 ? '' : 's'} ·{' '}
-            {anomalies.length} unusual transaction{anomalies.length === 1 ? '' : 's'}
+            Reviewed {summary.total ?? result.results.length} transactions · {suggestions.length}{' '}
+            category suggestion{suggestions.length === 1 ? '' : 's'} · {anomalies.length} unusual
+            transaction{anomalies.length === 1 ? '' : 's'}
           </p>
         </div>
         {onDismiss && (
@@ -124,7 +123,7 @@ export function AiInsights({ result, loading, error, applying, onApply, onDismis
                         {item.description || 'No description'}
                       </p>
                       <p className="text-xs text-gray-500 dark:text-gray-400">
-                        {item.date || 'No date'} · {formatSigned(item.amount, item.type)}
+                        {item.date || 'No date'} · {formatSigned(item.amount, item.type, currency)}
                       </p>
                       <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
                         <span className="line-through opacity-70">{item.current_category}</span>
@@ -165,8 +164,8 @@ export function AiInsights({ result, loading, error, applying, onApply, onDismis
                         {item.description || 'No description'}
                       </p>
                       <p className="text-xs text-gray-500 dark:text-gray-400">
-                        {item.date || 'No date'} · {formatSigned(item.amount, item.type)} ·{' '}
-                        {item.current_category}
+                        {item.date || 'No date'} · {formatSigned(item.amount, item.type, currency)}{' '}
+                        · {item.current_category}
                       </p>
                       <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
                         {item.anomaly_reason || 'This transaction is larger than usual.'}
@@ -202,7 +201,9 @@ export function AiInsights({ result, loading, error, applying, onApply, onDismis
               disabled={applying}
               className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition disabled:opacity-50 text-sm font-medium"
             >
-              {applying ? 'Applying…' : `Apply ${suggestions.length} suggestion${suggestions.length === 1 ? '' : 's'}`}
+              {applying
+                ? 'Applying…'
+                : `Apply ${suggestions.length} suggestion${suggestions.length === 1 ? '' : 's'}`}
             </button>
           )}
         </div>

@@ -170,6 +170,31 @@ class ChatReplyTests(unittest.TestCase):
             self.assertTrue(chat_reply(message, CONTEXT)["suggestions"])
 
 
+class CurrencyTests(unittest.TestCase):
+    def test_usd_is_the_default(self):
+        self.assertEqual(money(1234.5), "$1,234.50")
+        self.assertEqual(money(1234.5, "USD"), "$1,234.50")
+
+    def test_ngn_formatting(self):
+        self.assertEqual(money(1234.5, "NGN"), "₦1,234.50")
+        self.assertEqual(money(0, "NGN"), "₦0.00")
+
+    def test_reply_follows_context_currency(self):
+        usd = chat_reply("What is my balance?", CONTEXT)
+        self.assertIn("$2,000.00", usd["reply"])
+
+        ngn = chat_reply("What is my balance?", dict(CONTEXT, currency="NGN"))
+        self.assertIn("₦2,000.00", ngn["reply"])
+        self.assertNotIn("$", ngn["reply"])
+
+    def test_log_action_follows_context_currency(self):
+        result = chat_reply("I spent 25 dollars on food", dict(CONTEXT, currency="NGN"))
+        self.assertIn("₦25.00", result["reply"])
+
+    def test_unknown_currency_falls_back_to_dollar(self):
+        self.assertEqual(money(10, "EUR"), "$10.00")
+
+
 class CommandTests(unittest.TestCase):
     def test_open_page(self):
         for phrase, path in (
