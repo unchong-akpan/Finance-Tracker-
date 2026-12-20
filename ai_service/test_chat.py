@@ -170,6 +170,52 @@ class ChatReplyTests(unittest.TestCase):
             self.assertTrue(chat_reply(message, CONTEXT)["suggestions"])
 
 
+class CommandTests(unittest.TestCase):
+    def test_open_page(self):
+        for phrase, path in (
+            ("open transactions", "/transactions"),
+            ("go to the budgets page", "/budgets"),
+            ("show me my history", "/history"),
+            ("take me to the dashboard", "/"),
+            ("open recurring", "/recurring"),
+        ):
+            result = chat_reply(phrase, CONTEXT)
+            self.assertEqual(result["intent"], "command", phrase)
+            self.assertEqual(result["action"]["type"], "navigate")
+            self.assertEqual(result["action"]["to"], path, phrase)
+
+    def test_theme_commands(self):
+        dark = chat_reply("switch to dark mode", CONTEXT)
+        self.assertEqual(dark["action"], {"type": "theme", "mode": "dark"})
+        self.assertIn("dark mode", dark["reply"].lower())
+
+        light = chat_reply("light theme please", CONTEXT)
+        self.assertEqual(light["action"]["mode"], "light")
+
+        toggle = chat_reply("toggle the theme", CONTEXT)
+        self.assertEqual(toggle["action"]["mode"], "toggle")
+
+    def test_clear_and_quiet_commands(self):
+        self.assertEqual(chat_reply("clear the chat", CONTEXT)["action"]["type"], "clear_chat")
+        self.assertEqual(chat_reply("start over", CONTEXT)["action"]["type"], "clear_chat")
+        self.assertEqual(chat_reply("stop talking", CONTEXT)["action"]["type"], "stop_speaking")
+
+    def test_commands_are_not_confused_with_questions(self):
+        # "budget" and "open" appear, but these are questions, not commands.
+        question = chat_reply("what is my budget for food?", CONTEXT)
+        self.assertNotEqual(question["intent"], "command")
+        self.assertNotEqual(question.get("action", {}).get("type"), "navigate")
+
+        balance = chat_reply("show me my balance", CONTEXT)
+        self.assertEqual(balance["intent"], "balance")
+
+        spend = chat_reply("open the budget for food", CONTEXT)
+        self.assertEqual(spend["intent"], "budget")
+
+    def test_commands_carry_suggestions(self):
+        self.assertTrue(chat_reply("open transactions", CONTEXT)["suggestions"])
+
+
 class LoggingActionTests(unittest.TestCase):
     def test_proposes_expense(self):
         result = chat_reply("I spent 25 dollars on food", CONTEXT)

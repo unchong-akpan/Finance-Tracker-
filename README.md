@@ -102,8 +102,16 @@ Open the **Ask AI** button at the bottom right of any page:
   assistant proposes the entry; nothing is saved until you press **Add**.
 - **Hands-free** — enable it and the assistant listens again right after each
   answer, so you can keep asking without touching the screen.
+- **Voice commands** — control the app itself, not just the chat:
+  *"open transactions"*, *"go to the budgets page"*, *"take me to the
+  dashboard"*, *"switch to dark mode"*, *"clear the chat"*, *"stop talking"*.
+  The assistant replies out loud and performs the action (navigation, theme
+  switch, transcript reset, mute).
 - **Voice replies** can be muted from the panel header; the transcript is kept
   in the browser (last 40 messages).
+
+Questions and commands share one sentence, so *"what is my budget for food?"*
+answers the question while *"open the budget"* navigates.
 
 The browser does the listening and speaking; the answer itself comes from
 `POST /api/ai/chat`, which builds a financial context (totals, spending by

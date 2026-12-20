@@ -744,6 +744,123 @@ def _build_log_action(text: str, context: dict, categories: list[str]) -> dict |
 
 
 # --------------------------------------------------------------------------- #
+# App commands: navigation, theme and conversation control
+# --------------------------------------------------------------------------- #
+
+PAGES = {
+    "dashboard": ("/", "Dashboard"),
+    "home": ("/", "Dashboard"),
+    "transactions": ("/transactions", "Transactions"),
+    "transaction": ("/transactions", "Transactions"),
+    "budgets": ("/budgets", "Budgets"),
+    "budget": ("/budgets", "Budgets"),
+    "recurring": ("/recurring", "Recurring"),
+    "history": ("/history", "History"),
+}
+
+NAV_VERBS = (
+    "go to",
+    "open",
+    "show me",
+    "take me to",
+    "switch to",
+    "navigate to",
+    "view",
+    "bring up",
+    "pull up",
+    "let me see",
+)
+
+# A nav verb followed by one of these is a question, not a command
+# ("open the budget for food", "view my spending last month").
+NAV_BLOCKERS = {
+    "how",
+    "much",
+    "many",
+    "spend",
+    "spent",
+    "spending",
+    "balance",
+    "money",
+    "cost",
+    "costs",
+    "for",
+    "on",
+    "about",
+    "last",
+    "this",
+    "did",
+    "do",
+    "does",
+    "is",
+    "was",
+    "were",
+    "will",
+    "can",
+    "should",
+    "would",
+    "what",
+    "when",
+    "why",
+}
+
+COMMAND_SUGGESTIONS = [
+    "Open transactions",
+    "Switch to dark mode",
+    "What's my balance?",
+    "Am I over budget?",
+]
+
+
+def _detect_command(text: str) -> dict | None:
+    """Map an imperative utterance to an in-app action."""
+    if "?" in text:
+        return None
+
+    if re.search(r"\b(?:stop|be quiet|shut|silence)\b\s*(?:talking|speaking|listening|chatting)\b", text) or text in (
+        "stop",
+        "stop talking",
+        "be quiet",
+        "silence",
+    ):
+        return {"action": {"type": "stop_speaking"}, "reply": "Okay, I'll stop talking."}
+
+    if re.search(r"\b(?:clear|reset|wipe)\s*(?:the\s*)?(?:chat|conversation)\b", text) or text in (
+        "start over",
+        "start again",
+        "clear chat",
+        "clear conversation",
+    ):
+        return {"action": {"type": "clear_chat"}, "reply": "Conversation cleared."}
+
+    if re.search(r"\b(?:dark|light)\s+(?:mode|theme)\b", text):
+        mode = "dark" if "dark" in text else "light"
+        return {"action": {"type": "theme", "mode": mode}, "reply": f"Switching to {mode} mode."}
+    if re.search(r"\b(?:toggle|switch|change|flip)\s+(?:the\s*)?(?:theme|mode)\b", text):
+        return {"action": {"type": "theme", "mode": "toggle"}, "reply": "Switching themes."}
+
+    for verb in NAV_VERBS:
+        index = text.find(verb)
+        if index < 0:
+            continue
+        rest = text[index + len(verb) :].strip()
+        rest = re.sub(r"^(?:the|my|our|a|an|to)\s+", "", rest)
+        words = rest.split()
+        if not words or len(words) > 4:
+            continue
+        if NAV_BLOCKERS.intersection(words):
+            continue
+        for word in words[:3]:
+            if word in PAGES:
+                path, label = PAGES[word]
+                return {
+                    "action": {"type": "navigate", "to": path, "label": label},
+                    "reply": f"Opening {label}.",
+                }
+    return None
+
+
+# --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
 
@@ -775,10 +892,19 @@ def chat_reply(message: str, context: dict | None = None, history: list | None =
 
     intent = detect_intent(text, category, period)
 
-    if intent in ("greeting", "thanks", "help") or intent == "fallback":
+    if intent in ("greeting", "thanks", "help"):
         action = None
+        command = None
     else:
-        action = _build_log_action(text, context, categories)
+        command = _detect_command(text)
+        if command is not None:
+            return {
+                "reply": command["reply"],
+                "intent": "command",
+                "action": command["action"],
+                "suggestions": COMMAND_SUGGESTIONS,
+            }
+        action = None if intent == "fallback" else _build_log_action(text, context, categories)
         if action is not None:
             intent = "log_transaction"
 

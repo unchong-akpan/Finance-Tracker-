@@ -85,6 +85,19 @@ function AppContent() {
     }
   }, [dark]);
 
+  // The voice assistant can switch the theme with a command like
+  // "switch to dark mode" — it dispatches this event.
+  useEffect(() => {
+    const onSetTheme = (event) => {
+      const mode = event.detail?.mode;
+      if (mode === 'dark') setDark(true);
+      else if (mode === 'light') setDark(false);
+      else setDark((value) => !value);
+    };
+    window.addEventListener('ft:set-theme', onSetTheme);
+    return () => window.removeEventListener('ft:set-theme', onSetTheme);
+  }, []);
+
   useEffect(() => {
     if (mobileMenuOpen) {
       const handleKey = (e) => {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useChat } from '../../hooks/useAi';
 import { useCreateTransaction } from '../../hooks/useTransactions';
 import { useSpeech } from '../../hooks/useSpeech';
@@ -67,6 +68,7 @@ export default function VoiceAssistant() {
   const chat = useChat();
   const createTransaction = useCreateTransaction();
   const speech = useSpeech();
+  const navigate = useNavigate();
 
   const panelRef = useRef(null);
   const listRef = useRef(null);
@@ -142,6 +144,38 @@ export default function VoiceAssistant() {
     [speech]
   );
 
+  const clearChat = useCallback(() => {
+    speech.stopListening();
+    speech.stopSpeaking();
+    setMessages([WELCOME]);
+    setNotice('');
+  }, [speech]);
+
+  // Commands come back from the assistant as actions the app performs itself:
+  // navigation, theme switching, clearing the transcript, staying quiet.
+  const executeCommand = useCallback(
+    (action) => {
+      switch (action.type) {
+        case 'navigate':
+          if (action.to) navigate(action.to);
+          break;
+        case 'theme':
+          window.dispatchEvent(new CustomEvent('ft:set-theme', { detail: { mode: action.mode } }));
+          break;
+        case 'clear_chat':
+          clearChat();
+          break;
+        case 'stop_speaking':
+          speech.stopSpeaking();
+          speech.stopListening();
+          break;
+        default:
+          break;
+      }
+    },
+    [navigate, clearChat, speech]
+  );
+
   const handleSend = useCallback(
     (text) => {
       const message = (text || '').trim();
@@ -171,6 +205,9 @@ export default function VoiceAssistant() {
                 action: data.action || null,
               },
             ]);
+            if (data.action && data.action.type !== 'add_transaction') {
+              executeCommand(data.action);
+            }
             speakReply(data.reply);
           },
           onError: (error) => {
@@ -186,7 +223,7 @@ export default function VoiceAssistant() {
         }
       );
     },
-    [chat, speakReply, speech]
+    [chat, executeCommand, speakReply, speech]
   );
 
   const startListening = useCallback(() => {
@@ -258,13 +295,6 @@ export default function VoiceAssistant() {
   const dismissAction = useCallback((message) => {
     setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, action: null } : m)));
   }, []);
-
-  const clearChat = useCallback(() => {
-    speech.stopListening();
-    speech.stopSpeaking();
-    setMessages([WELCOME]);
-    setNotice('');
-  }, [speech]);
 
   const suggestions = [...messages]
     .reverse()
