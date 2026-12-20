@@ -3,6 +3,10 @@
 A personal finance management app to track income, expenses, and budgets, with
 a local AI assistant for category suggestions and unusual-spending detection.
 
+**Live demo:** https://finance-tracker-ten-mu-44.vercel.app — create a free account (each account gets its own private data).
+
+**60-second demo video:** [`docs/finance-tracker-demo.mp4`](docs/finance-tracker-demo.mp4) — the real app: dashboard, voice/text assistant, budget confirmation, ₦/$ switching and assistant-driven transaction filtering.
+
 > This is a personal finance tracker. It does **not** hold, receive, or move
 > real money.
 
