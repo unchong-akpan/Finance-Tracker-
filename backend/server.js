@@ -23,6 +23,13 @@ const PORT = Number(process.env.PORT) || 5000;
 const HOST = process.env.HOST || '127.0.0.1';
 const API_TOKEN = process.env.API_TOKEN || '';
 
+// On Vercel every request arrives through the platform proxy, so trust its
+// X-Forwarded-For header — express-rate-limit rejects proxied requests when
+// the proxy isn't trusted. Locally there is no proxy and this stays off.
+if (process.env.VERCEL) {
+  app.set('trust proxy', 1);
+}
+
 // Security headers
 app.use(helmet());
 
