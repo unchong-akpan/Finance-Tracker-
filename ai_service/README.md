@@ -17,8 +17,13 @@ conversational finance assistant that answers money questions out loud.
 - **Voice/text assistant** (`chat.py`): detects the intent behind a question
   (balance, spending by category, budget, recent transactions, trends, advice)
   and replies with a short, speakable sentence built from the financial context
-  the backend sends along. It can also propose logging a transaction, which the
-  browser confirms before anything is written.
+  the backend sends along. It can also operate the app: propose logging a
+  transaction or adding/deleting a budget, propose deleting the latest
+  transaction, request CSV export, AI review/apply, transaction filters, and
+  session/UI commands. Anything that changes data comes back as an `action`
+  that the browser shows with a confirm button and only performs after the
+  user presses it. The Node backend enriches the delete proposals with the
+  actual record (latest transaction, budget row) before they reach the browser.
 
 Everything is implemented with the Python standard library (`http.server`,
 `json`, `math`, `statistics`).
@@ -103,8 +108,12 @@ No packages need to be installed inside the venv.
 ```
 
 The response is `{ "reply", "intent", "suggestions" }` plus an optional
-`action` (`add_transaction`) when the user dictates a transaction such as
-"I spent twenty dollars on food".
+`action` when the user asks the assistant to do something: `add_transaction`
+("I spent twenty dollars on food"), `add_budget`, `delete_budget`,
+`delete_transaction`, `export_csv`, `ai_review`, `ai_apply`, `filter`,
+`navigate`, `theme`, `clear_chat`, `stop_speaking` or `logout`. Actions that
+modify data are proposals only — the browser confirms them with a button
+before calling the regular API.
 
 ## Tests
 

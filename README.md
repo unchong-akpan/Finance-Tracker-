@@ -109,6 +109,23 @@ Open the **Ask AI** button at the bottom right of any page:
   dashboard"*, *"switch to dark mode"*, *"clear the chat"*, *"stop talking"*.
   The assistant replies out loud and performs the action (navigation, theme
   switch, transcript reset, mute).
+- **Tell the assistant what to do** — it operates the app for you:
+  - Back up the filter: *"show my food expenses"*, *"show me income
+    transactions"*, *"list all transactions"* — opens the Transactions page
+    with filters applied.
+  - Act on transactions: *"analyze my transactions"* / *"run an AI review"*
+    runs the AI review, *"apply the AI suggestions"* accepts it (running the
+    review first if needed), *"export my transactions to csv"* downloads the
+    current list.
+  - Budgets: *"set a budget of 500 for food"* (also *"5k"*, *"increase my food
+    budget to 750"*), *"delete the food budget"*. If the amount or category is
+    missing the assistant asks a follow-up question first.
+  - Delete the most recent transaction: *"delete the last transaction"*.
+  - Session: *"log out"*.
+  - The assistant suggests a confirmation with **Add / Create / Delete /
+    Sign out** in the chat bubble; nothing is written or deleted until you
+    press it. Destructive proposals show exactly what will change (e.g. the
+    most recent transaction or the budget amount).
 - **Voice replies** can be muted from the panel header; the transcript is kept
   in the browser (last 40 messages).
 

@@ -125,6 +125,18 @@ function AppContent() {
     navigate('/login');
   };
 
+  // The voice assistant signs the user out ("log out") by dispatching this.
+  useEffect(() => {
+    const onLogout = () => {
+      localStorage.removeItem('ft_token');
+      localStorage.removeItem('ft_user');
+      setUser(null);
+      navigate('/login');
+    };
+    window.addEventListener('ft:logout', onLogout);
+    return () => window.removeEventListener('ft:logout', onLogout);
+  }, [navigate]);
+
   return (
     <>
       <ScrollToTop />

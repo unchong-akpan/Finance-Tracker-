@@ -443,6 +443,7 @@ LOG_RE = re.compile(
     r"\b(?:spent|spend|paid|pay|bought|buy|cost|deposited|earned|received|withdraw(?:ed)?|transferred)\b"
 )
 AMOUNT_RE = re.compile(r"\$?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:dollars|bucks|usd|naira|k)?", re.I)
+AMOUNT_K_RE = re.compile(r"(\d+(?:\.\d+)?)\s*k\b", re.I)
 
 
 def detect_intent(text: str, category: str | None, period: str | None) -> str:
@@ -479,10 +480,13 @@ def detect_intent(text: str, category: str | None, period: str | None) -> str:
     return "fallback"
 
 
+_QUESTION_START_RE = re.compile(r"^(?:" + "|".join(QUESTION_STARTS) + r")\b")
+
+
 def _looks_like_log(text: str) -> bool:
     if "?" in text:
         return False
-    if text.startswith(QUESTION_STARTS):
+    if _QUESTION_START_RE.match(text):
         return False
     return bool(LOG_RE.search(text))
 
@@ -701,7 +705,10 @@ def _reply_greeting(context: dict) -> str:
 HELP_REPLY = (
     "I can tell you your balance, income and spending, spending by category, "
     "budget status, recent transactions and month to month trends. "
-    "You can also log a transaction by saying: I spent twenty dollars on food."
+    "You can also tell me what to do: log a transaction, set or delete a budget, "
+    "delete your last transaction, filter or export transactions, run an AI review, "
+    "switch pages or themes, and sign out. "
+    "For example: I spent twenty dollars on food, or set a budget of five hundred for food."
 )
 
 
@@ -884,6 +891,229 @@ def _detect_command(text: str) -> dict | None:
 
 
 # --------------------------------------------------------------------------- #
+# App operations: the assistant drives the app on your behalf
+#
+# Every destructive operation comes back with an `action` the browser shows as
+# a confirm button — nothing is written or deleted until the user presses it.
+# --------------------------------------------------------------------------- #
+
+SET_BUDGET_VERBS = (
+    "set",
+    "create",
+    "make",
+    "add",
+    "increase",
+    "raise",
+    "lower",
+    "reduce",
+    "update",
+    "change",
+    "adjust",
+)
+FILTER_VERBS = ("show", "display", "list", "filter", "find", "give me", "see")
+RECENT_MARKERS = ("recent", "latest", "last few", "last transaction", "most recent")
+DELETE_VERBS = ("delete", "remove", "undo", "erase", "get rid of")
+
+
+def _is_question(text: str) -> bool:
+    # "can you delete the last transaction" is a polite request, not a question.
+    if re.match(r"^(?:can|could|would|will)\s+you\b", text):
+        return False
+    if "?" in text or " how much" in f" {text}" or " how many" in f" {text}":
+        return True
+    return bool(_QUESTION_START_RE.match(text))
+
+
+def _amount(text: str) -> float | None:
+    """First money amount spoken in the text, with 5k meaning 5000."""
+    k_match = AMOUNT_K_RE.search(text)
+    if k_match:
+        try:
+            value = float(k_match.group(1)) * 1000
+        except ValueError:
+            return None
+        return value if value > 0 else None
+
+    match = AMOUNT_RE.search(text)
+    if not match:
+        return None
+    try:
+        value = float(match.group(1).replace(",", ""))
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def _pending_budget_amount(history: list | None) -> float | None:
+    """Amount from the user's previous turn, e.g. 'set a budget of 500' → 'food'.
+
+    Only applies when the assistant's last reply asked which category the
+    budget is for, so the pending amount doesn't leak into later messages.
+    """
+    turns = list(history or [])
+    if not turns:
+        return None
+    last = turns[-1]
+    if last.get("role") != "assistant":
+        return None
+    if "which category" not in str(last.get("content") or "").lower():
+        return None
+    for turn in reversed(turns):
+        if turn.get("role") != "user":
+            continue
+        text = _norm(str(turn.get("content") or ""))
+        return _amount(text) if "budget" in text else None
+    return None
+
+
+def _detect_operation(text: str, context: dict, category: str | None, history: list | None) -> dict | None:
+    if _is_question(text):
+        return None
+
+    cur = context.get("currency")
+    month = str((context.get("now") or {}).get("month") or "")
+    words = set(text.split())
+
+    # --- session ---------------------------------------------------------
+    if re.search(r"\b(?:log|sign)\s*(?:me\s+)?out\b", text):
+        return {
+            "action": {"type": "logout"},
+            "reply": "Press Sign out to end your session.",
+            "intent": "command",
+        }
+
+    # --- data out --------------------------------------------------------
+    if re.search(r"\b(?:export|download)\b", text) and re.search(
+        r"\b(?:csv|transactions?|data|report|records?)\b", text
+    ):
+        return {
+            "action": {"type": "export_csv"},
+            "reply": "I'll export your transactions as a CSV file.",
+            "intent": "command",
+        }
+
+    # --- AI review -------------------------------------------------------
+    if re.search(r"\b(?:apply|accept|use)\b", text) and re.search(
+        r"\b(?:suggestions?|recommendations?|ai)\b", text
+    ):
+        return {
+            "action": {"type": "ai_apply"},
+            "reply": "I'll apply the AI category suggestions.",
+            "intent": "command",
+        }
+
+    if (
+        re.search(r"\bai\b", text) and re.search(r"\b(?:review|analy[sz]e|check|scan|run)\b", text)
+    ) or (
+        re.search(r"\b(?:analy[sz]e|review|check|scan)\b", text)
+        and re.search(r"\b(?:categories|transactions|spending|data)\b", text)
+    ):
+        return {
+            "action": {"type": "ai_review"},
+            "reply": "Running the AI review on your transactions.",
+            "intent": "command",
+        }
+
+    # --- deleting --------------------------------------------------------
+    if any(verb in text for verb in DELETE_VERBS) and "budget" in text:
+        if category is None:
+            return None
+        return {
+            "action": {"type": "delete_budget", "category": category, "month": month},
+            "reply": (
+                f"I can delete your {category} budget for {month_label(month)}. "
+                "Press Delete to confirm."
+            ),
+            "intent": "command",
+        }
+
+    if (
+        any(verb in text for verb in DELETE_VERBS)
+        and any(marker in text for marker in ("last", "latest", "most recent"))
+        and re.search(r"\b(?:transactions?|entries|records?|purchases?|expenses?)\b", text)
+    ):
+        return {
+            "action": {"type": "delete_transaction"},
+            "reply": "I can delete your most recent transaction. Press Delete to confirm.",
+            "intent": "command",
+        }
+
+    # --- budgets ---------------------------------------------------------
+    wants_budget = "budget" in text
+    pending = _pending_budget_amount(history)
+    if wants_budget or pending is not None:
+        if any(verb in text for verb in DELETE_VERBS):
+            return None
+
+        amount = _amount(text)
+        if amount is None and category is not None:
+            amount = pending
+
+        if amount is None:
+            if wants_budget and words.intersection(SET_BUDGET_VERBS):
+                return {
+                    "action": None,
+                    "reply": "How much should the budget be?",
+                    "intent": "budget",
+                    "suggestions": [],
+                }
+            return None
+
+        if category is None:
+            return {
+                "action": None,
+                "reply": "Which category should I set that budget for?",
+                "intent": "budget",
+                "suggestions": ["Food & Dining", "Transportation", "Housing", "Utilities"],
+            }
+
+        return {
+            "action": {
+                "type": "add_budget",
+                "budget": {"category": category, "amount": round(amount, 2), "month": month},
+            },
+            "reply": (
+                f"I can set a {money(amount, cur)} budget for {category} in "
+                f"{month_label(month)}. Press Create to confirm."
+            ),
+            "intent": "command",
+        }
+
+    # --- filtering the list ---------------------------------------------
+    if not any(re.search(rf"\b{re.escape(verb)}\b", text) for verb in FILTER_VERBS):
+        return None
+    if any(marker in text for marker in RECENT_MARKERS):
+        return None
+
+    wants_transactions = bool(re.search(r"\b(?:transactions?|entries|records?)\b", text))
+    wants_income = bool(re.search(r"\bincome\b", text))
+    wants_expense = bool(re.search(r"\b(?:expenses?|spending)\b", text))
+    if category is None and not (wants_transactions or wants_income or wants_expense):
+        return None
+
+    query: dict = {}
+    # "income" is also a category name — filter by type when the user means income.
+    income_category_only = wants_income and category == "Income"
+    if category and not income_category_only:
+        query["category"] = category
+    if wants_income:
+        query["type"] = "income"
+    elif wants_expense:
+        query["type"] = "expense"
+
+    label = (
+        "income"
+        if income_category_only
+        else category or ("income" if wants_income else "expenses" if wants_expense else "transactions")
+    )
+    return {
+        "action": {"type": "filter", "query": query},
+        "reply": f"Showing {label} on the Transactions page.",
+        "intent": "command",
+    }
+
+
+# --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
 
@@ -919,6 +1149,17 @@ def chat_reply(message: str, context: dict | None = None, history: list | None =
         action = None
         command = None
     else:
+        operation = _detect_operation(text, context, category, history)
+        if operation is not None:
+            action = operation.get("action")
+            return {
+                "reply": operation["reply"],
+                "intent": operation.get("intent") or "command",
+                "action": action,
+                "suggestions": operation.get("suggestions")
+                if operation.get("suggestions") is not None
+                else (COMMAND_SUGGESTIONS if action else []),
+            }
         command = _detect_command(text)
         if command is not None:
             return {

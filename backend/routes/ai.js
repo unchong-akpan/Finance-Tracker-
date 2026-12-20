@@ -7,7 +7,7 @@ import {
   aiApplySchema,
   aiChatSchema,
 } from '../lib/validate.js';
-import { categoriesForType } from '../lib/categories.js';
+import { ALL_CATEGORIES, categoriesForType } from '../lib/categories.js';
 
 const router = Router();
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://127.0.0.1:5055';
@@ -58,6 +58,87 @@ function sendError(res, error) {
 // --------------------------------------------------------------------------- //
 
 const round2 = (value) => Math.round((Number(value) || 0) * 100) / 100;
+
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+function monthLabel(ym) {
+  const [year, month] = String(ym || '').split('-');
+  const name = MONTH_NAMES[Number(month) - 1];
+  return name ? `${name} ${year}` : String(ym || '');
+}
+
+function formatMoney(value, currency = 'USD') {
+  const symbol = String(currency || 'USD').toUpperCase() === 'NGN' ? '₦' : '$';
+  const amount = Number(value) || 0;
+  return `${symbol}${amount.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+// The chat engine proposes operations without touching the database. Resolve
+// the ones that need a real record (latest transaction, the budget row) here
+// so the browser's confirm button has an id to act on and the wording is exact.
+function enrichAction(data, currency = 'USD') {
+  const action = data?.action;
+  if (!action || !action.type) return data;
+
+  if (action.type === 'delete_transaction') {
+    const row = db
+      .prepare(
+        'SELECT id, type, amount, category, description, date FROM transactions ORDER BY date DESC, created_at DESC LIMIT 1'
+      )
+      .get();
+    if (!row) {
+      return { ...data, action: null, reply: "You don't have any transactions to delete." };
+    }
+    const amount = round2(row.amount);
+    return {
+      ...data,
+      action: { type: 'delete_transaction', transaction: { ...row, amount } },
+      reply:
+        `I can delete your most recent transaction: ${formatMoney(amount, currency)} ` +
+        `${row.category} on ${row.date}. Press Delete to confirm.`,
+    };
+  }
+
+  if (action.type === 'delete_budget') {
+    const month = action.month || isoMonth(0);
+    const row = db
+      .prepare('SELECT id, category, amount, month FROM budgets WHERE category = ? AND month = ?')
+      .get(action.category, month);
+    if (!row) {
+      return {
+        ...data,
+        action: null,
+        reply: `You don't have a ${action.category} budget set for ${monthLabel(month)}.`,
+      };
+    }
+    const amount = round2(row.amount);
+    return {
+      ...data,
+      action: { type: 'delete_budget', budget: { ...row, amount } },
+      reply:
+        `I can delete your ${row.category} budget of ${formatMoney(amount, currency)} ` +
+        `for ${monthLabel(row.month)}. Press Delete to confirm.`,
+    };
+  }
+
+  return data;
+}
 
 function isoMonth(offset = 0) {
   const d = new Date();
@@ -156,15 +237,18 @@ function buildChatContext(currency = 'USD') {
     .all()
     .map((row) => ({ ...row, amount: round2(row.amount) }));
 
+  // Standard categories are always included so the assistant can recognise a
+  // category the user hasn't used yet (e.g. "set a budget of 200 for education").
   const categories = [
-    ...new Set(
-      db
+    ...new Set([
+      ...db
         .prepare(
           'SELECT DISTINCT category FROM transactions UNION SELECT DISTINCT category FROM budgets'
         )
         .all()
-        .map((row) => row.category)
-    ),
+        .map((row) => row.category),
+      ...ALL_CATEGORIES,
+    ]),
   ];
 
   return {
@@ -277,7 +361,7 @@ router.post('/chat', validate(aiChatSchema), async (req, res) => {
         context: buildChatContext(req.body.currency),
       },
     });
-    res.json(data);
+    res.json(enrichAction(data, req.body.currency));
   } catch (error) {
     sendError(res, error);
   }

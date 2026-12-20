@@ -1,17 +1,54 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useChat } from '../../hooks/useAi';
-import { useCreateTransaction } from '../../hooks/useTransactions';
+import { useCreateTransaction, useDeleteTransaction } from '../../hooks/useTransactions';
+import { useCreateBudget, useDeleteBudget } from '../../hooks/useBudgets';
 import { useSpeech } from '../../hooks/useSpeech';
+import { emitCommand } from '../../lib/commandBus';
+import { formatCurrency, formatSigned } from '../../lib/format';
 
 const STORAGE_KEY = 'ft_assistant_chat';
 const MAX_STORED = 40;
+
+// Actions the assistant may run straight away (harmless UI/session commands).
+const IMMEDIATE_ACTIONS = new Set(['navigate', 'theme', 'clear_chat', 'stop_speaking']);
+// Page-scoped actions routed to the Transactions page through the command bus.
+const PAGE_ACTIONS = new Set(['export_csv', 'ai_review', 'ai_apply', 'filter']);
+// Actions that change data — they always wait for the user's confirm button.
+const CONFIRM_LABELS = {
+  add_transaction: 'Add',
+  add_budget: 'Create',
+  delete_budget: 'Delete',
+  delete_transaction: 'Delete',
+  logout: 'Sign out',
+};
+
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+function monthLabel(ym) {
+  const [year, month] = String(ym || '').split('-');
+  const name = MONTH_NAMES[Number(month) - 1];
+  return name ? `${name} ${year}` : String(ym || '');
+}
 
 const WELCOME = {
   id: 'welcome',
   role: 'assistant',
   content:
-    "Hi! I'm your finance assistant. Tap the microphone and just talk — ask about your balance, spending or budgets. I'll answer out loud.",
+    'Hi! I\'m your finance assistant. Tap the microphone and just talk — ask about your balance, spending or budgets, or tell me what to do, like "set a budget of 500 for food" or "show my food expenses". I\'ll answer out loud, and anything that changes your data asks you to confirm first.',
   suggestions: ['What’s my balance?', 'How much did I spend this month?', 'Am I over budget?'],
 };
 
@@ -64,9 +101,13 @@ export default function VoiceAssistant() {
   const [voiceOn, setVoiceOn] = useState(true);
   const [handsFree, setHandsFree] = useState(false);
   const [notice, setNotice] = useState('');
+  const [workingId, setWorkingId] = useState(null);
 
   const chat = useChat();
   const createTransaction = useCreateTransaction();
+  const deleteTransaction = useDeleteTransaction();
+  const createBudget = useCreateBudget();
+  const deleteBudget = useDeleteBudget();
   const speech = useSpeech();
   const navigate = useNavigate();
 
@@ -176,6 +217,34 @@ export default function VoiceAssistant() {
     [navigate, clearChat, speech]
   );
 
+  // Page-scoped actions go to the Transactions page: navigate there, then hand
+  // the command to the page (it runs immediately or when it finishes mounting).
+  const runPageCommand = useCallback(
+    (action) => {
+      switch (action.type) {
+        case 'export_csv':
+          navigate('/transactions');
+          emitCommand({ type: 'export_csv' });
+          break;
+        case 'ai_review':
+          navigate('/transactions');
+          emitCommand({ type: 'ai_review' });
+          break;
+        case 'ai_apply':
+          navigate('/transactions');
+          emitCommand({ type: 'ai_apply' });
+          break;
+        case 'filter':
+          navigate('/transactions');
+          emitCommand({ type: 'filter', query: action.query || {} });
+          break;
+        default:
+          break;
+      }
+    },
+    [navigate]
+  );
+
   const handleSend = useCallback(
     (text) => {
       const message = (text || '').trim();
@@ -205,8 +274,9 @@ export default function VoiceAssistant() {
                 action: data.action || null,
               },
             ]);
-            if (data.action && data.action.type !== 'add_transaction') {
-              executeCommand(data.action);
+            if (data.action) {
+              if (IMMEDIATE_ACTIONS.has(data.action.type)) executeCommand(data.action);
+              else if (PAGE_ACTIONS.has(data.action.type)) runPageCommand(data.action);
             }
             speakReply(data.reply);
           },
@@ -223,7 +293,7 @@ export default function VoiceAssistant() {
         }
       );
     },
-    [chat, executeCommand, speakReply, speech]
+    [chat, executeCommand, runPageCommand, speakReply, speech]
   );
 
   const startListening = useCallback(() => {
@@ -257,39 +327,79 @@ export default function VoiceAssistant() {
     startListening();
   }, [speech, startListening]);
 
-  const confirmAdd = useCallback(
-    (message) => {
-      const transaction = message.action?.transaction;
-      if (!transaction) return;
-      createTransaction.mutate(transaction, {
-        onSuccess: (created) => {
-          const amount = Number(created?.amount || transaction.amount).toLocaleString('en-US', {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2,
-          });
-          const reply = `Done — I added ${transaction.type === 'income' ? '' : 'a '}$${amount} ${
-            transaction.type === 'income' ? 'income' : 'expense'
-          } for ${transaction.category} on ${transaction.date}.`;
+  const finishAction = useCallback(
+    (message, reply) => {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === message.id ? { ...m, action: null, confirmed: true } : m))
+      );
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          content: reply,
+          suggestions: ['What’s my balance?', 'Am I over budget?'],
+        },
+      ]);
+      speakReply(reply);
+    },
+    [speakReply]
+  );
+
+  // Runs only after the user presses the confirm button in a chat bubble.
+  const runConfirmedAction = useCallback(
+    async (message) => {
+      const action = message.action;
+      if (!action || workingId) return;
+      setNotice('');
+      setWorkingId(message.id);
+      try {
+        if (action.type === 'add_transaction') {
+          const transaction = action.transaction;
+          const created = await createTransaction.mutateAsync(transaction);
+          const amount = Number(created?.amount || transaction.amount);
+          finishAction(
+            message,
+            `Done — I added ${transaction.type === 'income' ? '' : 'a '}${formatCurrency(amount)} ${
+              transaction.type === 'income' ? 'income' : 'expense'
+            } for ${transaction.category} on ${transaction.date}.`
+          );
+        } else if (action.type === 'add_budget') {
+          const budget = action.budget;
+          await createBudget.mutateAsync(budget);
+          finishAction(
+            message,
+            `Done — I set a ${formatCurrency(budget.amount)} budget for ${budget.category} in ${monthLabel(budget.month)}.`
+          );
+        } else if (action.type === 'delete_budget') {
+          const budget = action.budget;
+          await deleteBudget.mutateAsync(budget.id);
+          finishAction(
+            message,
+            `Done — I deleted your ${budget.category} budget for ${monthLabel(budget.month)}.`
+          );
+        } else if (action.type === 'delete_transaction') {
+          const transaction = action.transaction;
+          await deleteTransaction.mutateAsync(transaction.id);
+          finishAction(
+            message,
+            `Done — I deleted the ${formatSigned(transaction.amount, transaction.type)} ${transaction.category} transaction from ${transaction.date}.`
+          );
+        } else if (action.type === 'logout') {
           setMessages((prev) =>
             prev.map((m) => (m.id === message.id ? { ...m, action: null, confirmed: true } : m))
           );
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: `a-${Date.now()}`,
-              role: 'assistant',
-              content: reply,
-              suggestions: ['What’s my balance?', 'Am I over budget?'],
-            },
-          ]);
-          speakReply(reply);
-        },
-        onError: (error) => {
-          setNotice(error?.response?.data?.error || 'Could not save that transaction.');
-        },
-      });
+          window.dispatchEvent(new CustomEvent('ft:logout'));
+        }
+      } catch (error) {
+        setNotice(
+          error?.response?.data?.error || 'That action could not be completed. Please try again.'
+        );
+      } finally {
+        setWorkingId(null);
+      }
     },
-    [createTransaction, speakReply]
+    [workingId, createTransaction, createBudget, deleteBudget, deleteTransaction, finishAction]
   );
 
   const dismissAction = useCallback((message) => {
@@ -301,8 +411,8 @@ export default function VoiceAssistant() {
     .find((m) => m.role === 'assistant' && m.suggestions)?.suggestions;
 
   const busy = chat.isPending;
-  const showAddButton = (message) =>
-    message.action?.type === 'add_transaction' && !message.confirmed;
+  const confirmLabel = (message) =>
+    message.action && !message.confirmed ? CONFIRM_LABELS[message.action.type] : null;
 
   return (
     <>
@@ -412,16 +522,15 @@ export default function VoiceAssistant() {
                   >
                     <p className="whitespace-pre-wrap">{message.content}</p>
 
-                    {showAddButton(message) && (
+                    {confirmLabel(message) && (
                       <div className="flex gap-2 mt-2">
                         <button
                           type="button"
-                          onClick={() => confirmAdd(message)}
-                          disabled={createTransaction.isPending}
+                          onClick={() => runConfirmedAction(message)}
+                          disabled={workingId !== null}
                           className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
                         >
-                          <Icon path={ICONS.plus} className="w-3.5 h-3.5" />
-                          {createTransaction.isPending ? 'Adding…' : 'Add'}
+                          {workingId === message.id ? 'Working…' : confirmLabel(message)}
                         </button>
                         <button
                           type="button"

@@ -418,3 +418,56 @@ test('POST /api/ai/chat can propose logging a transaction', async (t) => {
   assert.equal(response.data.action.transaction.amount, 25);
   assert.match(response.data.action.transaction.date, /^\d{4}-\d{2}-\d{2}$/);
 });
+
+test('POST /api/ai/chat resolves the latest transaction for deletion', async (t) => {
+  const { probe, response } = await chatRequest('delete the last transaction');
+  if (!response) {
+    t.skip(`AI service unavailable (${probe.status})`);
+    return;
+  }
+  assert.equal(response.status, 200);
+  assert.equal(response.data.action.type, 'delete_transaction');
+  assert.equal(typeof response.data.action.transaction.id, 'string');
+  assert.ok(response.data.action.transaction.category);
+  assert.match(response.data.reply, /Press Delete/);
+});
+
+test('POST /api/ai/chat resolves a budget for deletion and drops it when missing', async (t) => {
+  const email = `chat-budget-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.com`;
+  const reg = await api('POST', '/auth/register', { email, password: 'password123' });
+  const auth = { Authorization: `Bearer ${reg.data.token}` };
+  const probe = await api('GET', '/ai/status', null, auth);
+  if (probe.status !== 200) {
+    t.skip(`AI service unavailable (${probe.status})`);
+    return;
+  }
+
+  const now = new Date();
+  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const created = await api(
+    'POST',
+    '/budgets',
+    { category: 'Utilities', amount: 123, month },
+    auth
+  );
+  // A leftover budget from an earlier run is fine as long as one exists.
+  assert.ok(created.status === 201 || created.status === 409, `unexpected ${created.status}`);
+  const existing = await api('GET', `/budgets?month=${month}`, null, auth);
+  const budget = existing.data.find((b) => b.category === 'Utilities' && b.month === month);
+  assert.ok(budget, 'a Utilities budget should exist for this month');
+
+  const resolved = await api('POST', '/ai/chat', { message: 'delete the utilities budget' }, auth);
+  assert.equal(resolved.status, 200);
+  assert.equal(resolved.data.action.type, 'delete_budget');
+  assert.equal(resolved.data.action.budget.id, budget.id);
+  assert.equal(resolved.data.action.budget.category, 'Utilities');
+  assert.equal(resolved.data.action.budget.month, month);
+  assert.match(resolved.data.reply, /Press Delete/);
+
+  // Once the budget is gone the proposal is dropped instead of dangling.
+  await api('DELETE', `/budgets/${budget.id}`, null, auth);
+  const missing = await api('POST', '/ai/chat', { message: 'delete the utilities budget' }, auth);
+  assert.equal(missing.status, 200);
+  assert.equal(missing.data.action, null);
+  assert.match(missing.data.reply, /don't have/i);
+});

@@ -241,6 +241,127 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(chat_reply("open transactions", CONTEXT)["suggestions"])
 
 
+class OperationTests(unittest.TestCase):
+    def test_set_budget(self):
+        result = chat_reply("set a budget of 500 for food", CONTEXT)
+        self.assertEqual(result["intent"], "command")
+        self.assertEqual(
+            result["action"],
+            {
+                "type": "add_budget",
+                "budget": {"category": "Food & Dining", "amount": 500.0, "month": "2026-12"},
+            },
+        )
+        self.assertIn("$500.00", result["reply"])
+        self.assertIn("Press Create", result["reply"])
+        self.assertTrue(result["suggestions"])
+
+    def test_set_budget_follows_currency(self):
+        result = chat_reply("set a budget of 500 for food", dict(CONTEXT, currency="NGN"))
+        self.assertIn("₦500.00", result["reply"])
+
+    def test_set_budget_understands_k_suffix(self):
+        result = chat_reply("create a budget of 5k for transportation", CONTEXT)
+        self.assertEqual(result["action"]["budget"]["amount"], 5000.0)
+        self.assertEqual(result["action"]["budget"]["category"], "Transportation")
+
+    def test_set_budget_asks_for_missing_amount_or_category(self):
+        amount = chat_reply("set a budget for food", CONTEXT)
+        self.assertIsNone(amount["action"])
+        self.assertIn("How much", amount["reply"])
+
+        category = chat_reply("set a budget of 500", CONTEXT)
+        self.assertIsNone(category["action"])
+        self.assertIn("Which category", category["reply"])
+        self.assertTrue(category["suggestions"])
+
+    def test_set_budget_follows_up_with_category(self):
+        history = [
+            {"role": "user", "content": "set a budget of 500"},
+            {"role": "assistant", "content": "Which category should I set that budget for?"},
+        ]
+        result = chat_reply("food", CONTEXT, history)
+        self.assertEqual(result["action"]["type"], "add_budget")
+        self.assertEqual(result["action"]["budget"]["category"], "Food & Dining")
+        self.assertEqual(result["action"]["budget"]["amount"], 500.0)
+
+    def test_pending_budget_does_not_leak_into_later_messages(self):
+        history = [
+            {"role": "user", "content": "set a budget of 500 for food"},
+            {
+                "role": "assistant",
+                "content": "I can set a $500.00 budget for Food & Dining in December 2026. Press Create to confirm.",
+            },
+        ]
+        result = chat_reply("show my food expenses", CONTEXT, history)
+        self.assertEqual(result["action"]["type"], "filter")
+
+    def test_delete_budget(self):
+        result = chat_reply("delete the food budget", CONTEXT)
+        self.assertEqual(result["intent"], "command")
+        self.assertEqual(result["action"]["type"], "delete_budget")
+        self.assertEqual(result["action"]["category"], "Food & Dining")
+        self.assertEqual(result["action"]["month"], "2026-12")
+        self.assertIn("Press Delete", result["reply"])
+
+    def test_delete_last_transaction(self):
+        for phrase in (
+            "delete the last transaction",
+            "delete my latest expense",
+            "can you delete the last transaction?",
+        ):
+            result = chat_reply(phrase, CONTEXT)
+            self.assertEqual(result["action"]["type"], "delete_transaction", phrase)
+            self.assertIn("Press Delete", result["reply"])
+
+    def test_logout(self):
+        for phrase in ("log out", "sign me out", "log me out please"):
+            self.assertEqual(chat_reply(phrase, CONTEXT)["action"]["type"], "logout", phrase)
+
+    def test_export_csv(self):
+        for phrase in (
+            "export my transactions to csv",
+            "download a csv of my transactions",
+            "export my data",
+        ):
+            self.assertEqual(chat_reply(phrase, CONTEXT)["action"]["type"], "export_csv", phrase)
+
+    def test_ai_review_and_apply(self):
+        for phrase in ("analyze my transactions", "run an ai review", "review my spending"):
+            self.assertEqual(chat_reply(phrase, CONTEXT)["action"]["type"], "ai_review", phrase)
+        for phrase in ("apply the ai suggestions", "accept the suggestions"):
+            self.assertEqual(chat_reply(phrase, CONTEXT)["action"]["type"], "ai_apply", phrase)
+
+    def test_filter_transactions(self):
+        food = chat_reply("show my food expenses", CONTEXT)
+        self.assertEqual(
+            food["action"], {"type": "filter", "query": {"category": "Food & Dining", "type": "expense"}}
+        )
+        self.assertTrue(food["suggestions"])
+
+        income = chat_reply("show me income transactions", CONTEXT)
+        self.assertEqual(income["action"], {"type": "filter", "query": {"type": "income"}})
+
+        everything = chat_reply("list all transactions", CONTEXT)
+        self.assertEqual(everything["action"], {"type": "filter", "query": {}})
+
+    def test_questions_are_not_operations(self):
+        for phrase, intent in (
+            ("what is my budget for food?", "budget"),
+            ("show me my balance", "balance"),
+            ("how much did I spend on food?", "category_spending"),
+            ("show me how much i spent on food", "category_spending"),
+            ("give me some advice", "advice"),
+        ):
+            result = chat_reply(phrase, CONTEXT)
+            self.assertEqual(result["intent"], intent, phrase)
+            self.assertNotIn("action", result)
+
+    def test_help_mentions_operations(self):
+        result = chat_reply("what can you do?", CONTEXT)
+        self.assertIn("budget", result["reply"].lower())
+
+
 class LoggingActionTests(unittest.TestCase):
     def test_proposes_expense(self):
         result = chat_reply("I spent 25 dollars on food", CONTEXT)

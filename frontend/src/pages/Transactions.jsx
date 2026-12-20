@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef, useEffect } from 'react';
 import { format } from 'date-fns';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -21,6 +21,7 @@ import { useAnalyzeTransactions, useApplyAiSuggestions } from '../hooks/useAi';
 import { logActivity } from '../lib/activity';
 import { formatSigned } from '../lib/format';
 import { useCurrency } from '../lib/currency';
+import { useAppCommand } from '../lib/commandBus';
 
 const emptyForm = {
   type: 'expense',
@@ -46,6 +47,7 @@ export default function Transactions() {
   const [pageSize, setPageSize] = useState(25);
   const [aiResult, setAiResult] = useState(null);
   const [aiError, setAiError] = useState('');
+  const queuedCommandRef = useRef(null);
   const analyzeAi = useAnalyzeTransactions();
   const applyAi = useApplyAiSuggestions();
 
@@ -134,13 +136,16 @@ export default function Transactions() {
     analyzeAi.reset();
   };
 
-  const applyAiSuggestions = async () => {
-    if (!aiResult) return;
-    const updates = aiResult.results
+  const applySuggestionList = async (result) => {
+    if (!result) return;
+    const updates = (result.results || [])
       .filter((item) => item.differs && item.confidence >= 0.65)
       .map((item) => ({ id: item.id, category: item.suggested_category }));
 
-    if (!updates.length) return;
+    if (!updates.length) {
+      toast.info('No AI suggestions to apply.');
+      return;
+    }
 
     try {
       const response = await applyAi.mutateAsync(updates);
@@ -161,6 +166,25 @@ export default function Transactions() {
     } catch (err) {
       toast.error(err.response?.data?.error || 'Could not apply AI suggestions.');
     }
+  };
+
+  const applyAiSuggestions = () => applySuggestionList(aiResult);
+
+  // Voice command "apply the AI suggestions": reuse the last review, or run
+  // one first if the page hasn't been reviewed yet this visit.
+  const runAiApply = async () => {
+    let result = aiResult;
+    if (!result) {
+      setAiError('');
+      try {
+        result = await analyzeAi.mutateAsync(filteredList);
+        setAiResult(result);
+      } catch (err) {
+        setAiError(err.response?.data?.error || err.message || 'AI review failed.');
+        return;
+      }
+    }
+    await applySuggestionList(result);
   };
 
   const closeForm = () => {
@@ -265,6 +289,41 @@ export default function Transactions() {
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  // Commands from the voice assistant (filter, AI review/apply, export CSV).
+  // Filters apply immediately; data-backed commands wait below until the list
+  // has loaded, since the assistant may have issued them from another page.
+  useAppCommand((command) => {
+    if (!command) return;
+    if (command.type === 'filter') {
+      const query = command.query || {};
+      setFilterState({
+        ...emptyFilter,
+        category: query.category || '',
+        type: query.type || '',
+      });
+      setPage(1);
+      return;
+    }
+    if (isLoading) {
+      queuedCommandRef.current = command;
+      return;
+    }
+    if (command.type === 'ai_review') runAiReview();
+    else if (command.type === 'ai_apply') runAiApply();
+    else if (command.type === 'export_csv') exportCsv();
+  });
+
+  useEffect(() => {
+    if (isLoading || !queuedCommandRef.current) return;
+    const command = queuedCommandRef.current;
+    queuedCommandRef.current = null;
+    if (command.type === 'ai_review') runAiReview();
+    else if (command.type === 'ai_apply') runAiApply();
+    else if (command.type === 'export_csv') exportCsv();
+    // Run once each time loading finishes, using the latest list/result.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoading, filteredList]);
 
   return (
     <div className="space-y-6">
