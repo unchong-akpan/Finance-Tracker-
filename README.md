@@ -20,7 +20,9 @@ a local AI assistant for category suggestions and unusual-spending detection.
 - Dark mode toggle
 - Currency display switch: Nigerian naira (₦ NGN) or US dollar ($ USD) —
   applied across the UI, activity labels and the assistant's spoken answers
-- JWT authentication (when users are registered)
+- JWT authentication with per-user data isolation — each account has its own
+  transactions, budgets, recurring rules and assistant context (always required
+  in production; local dev stays open until the first account is created)
 - Local SQLite storage (WAL mode)
 - Lightweight Node + Python architecture, no paid AI API
 
@@ -243,7 +245,14 @@ python -m unittest -v test_categorizer.py test_chat.py
 
 - The AI is intentionally a small local model. It improves as you correct
   categories, but it is not a financial adviser.
-- The app is single-user by default; transactions are not scoped per user even
-  though authentication is supported. Add `user_id` columns before using it
-  for multiple people.
+- Data is scoped per account (`user_id` on transactions, budgets and
+  recurring rules; every query, the AI context and AI apply are limited to the
+  signed-in user). Production deployments always require sign-in; locally the
+  app stays open until the first account is registered, and that first account
+  inherits any data created before accounts existed. Signing out on a shared
+  browser clears the cached queries, chat transcript and activity history.
+- On Vercel the SQLite database lives in the function's ephemeral `/tmp`
+  (seeded from `backend/demo.db`), so accounts and data don't survive cold
+  starts and may differ between warm instances. For durable multi-user
+  production use, point the backend at a persistent hosted database.
 - No real money movement or wallet functionality is included.

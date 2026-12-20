@@ -304,6 +304,8 @@ test('POST /recurring/generate is idempotent', async () => {
 });
 
 // ============ Auth ============
+let firstUserAuth = null;
+
 test('GET /auth/status returns authRequired', async () => {
   const { status, data } = await api('GET', '/auth/status');
   assert.equal(status, 200);
@@ -320,6 +322,15 @@ test('POST /auth/register creates user and returns token', async () => {
   assert.equal(status, 201);
   assert.ok(data.token);
   assert.equal(data.user.email, email);
+  firstUserAuth = { Authorization: `Bearer ${data.token}` };
+});
+
+test('First account inherits data created before accounts existed', async () => {
+  // Earlier tests ran in local open mode (no accounts yet) and created rows
+  // with no owner; the first registered account claims them.
+  const { status, data } = await api('GET', '/transactions', null, firstUserAuth);
+  assert.equal(status, 200);
+  assert.ok(data.length > 0, 'first user should own the legacy transactions');
 });
 
 test('POST /auth/register rejects duplicate email', async () => {
@@ -374,13 +385,18 @@ test('GET /auth/me works with valid token', async () => {
 // ============ AI chat assistant ============
 
 // Auth is required once any user exists, so these tests register their own.
-async function chatRequest(message, extra = {}) {
-  const email = `chat-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.com`;
+async function chatUser(prefix = 'chat') {
+  const email = `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.com`;
   const reg = await api('POST', '/auth/register', { email, password: 'password123' });
   const auth = { Authorization: `Bearer ${reg.data.token}` };
   const probe = await api('GET', '/ai/status', null, auth);
-  if (probe.status !== 200) return { probe };
-  return { probe, response: await api('POST', '/ai/chat', { message, ...extra }, auth) };
+  return { probe, auth };
+}
+
+async function chatRequest(message, extra = {}) {
+  const { probe, auth } = await chatUser();
+  if (probe.status !== 200) return { probe, auth };
+  return { probe, auth, response: await api('POST', '/ai/chat', { message, ...extra }, auth) };
 }
 
 test('POST /api/ai/chat rejects an empty message', async (t) => {
@@ -420,14 +436,29 @@ test('POST /api/ai/chat can propose logging a transaction', async (t) => {
 });
 
 test('POST /api/ai/chat resolves the latest transaction for deletion', async (t) => {
-  const { probe, response } = await chatRequest('delete the last transaction');
-  if (!response) {
+  const { probe, auth } = await chatUser();
+  if (probe.status !== 200) {
     t.skip(`AI service unavailable (${probe.status})`);
     return;
   }
+  const created = await api(
+    'POST',
+    '/transactions',
+    {
+      type: 'expense',
+      amount: 42,
+      category: 'Food & Dining',
+      description: 'Delete me',
+      date: '2026-12-19',
+    },
+    auth
+  );
+  assert.equal(created.status, 201);
+
+  const response = await api('POST', '/ai/chat', { message: 'delete the last transaction' }, auth);
   assert.equal(response.status, 200);
   assert.equal(response.data.action.type, 'delete_transaction');
-  assert.equal(typeof response.data.action.transaction.id, 'string');
+  assert.equal(response.data.action.transaction.id, created.data.id);
   assert.ok(response.data.action.transaction.category);
   assert.match(response.data.reply, /Press Delete/);
 });
@@ -470,4 +501,133 @@ test('POST /api/ai/chat resolves a budget for deletion and drops it when missing
   assert.equal(missing.status, 200);
   assert.equal(missing.data.action, null);
   assert.match(missing.data.reply, /don't have/i);
+});
+
+// ============ Per-user data isolation ============
+
+async function registerUser(prefix) {
+  const email = `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.com`;
+  const reg = await api('POST', '/auth/register', { email, password: 'password123' });
+  return { Authorization: `Bearer ${reg.data.token}` };
+}
+
+test('Data routes require authentication once accounts exist', async () => {
+  for (const path of ['/transactions', '/budgets', '/stats/summary', '/recurring']) {
+    const { status } = await api('GET', path);
+    assert.equal(status, 401, path);
+  }
+});
+
+test('Two accounts have separate transactions, budgets and recurring rules', async () => {
+  const alice = await registerUser('alice');
+  const bob = await registerUser('bob');
+
+  const aTxn = await api(
+    'POST',
+    '/transactions',
+    { type: 'income', amount: 1000, category: 'Income', description: 'Alice salary', date: '2026-12-01' },
+    alice
+  );
+  assert.equal(aTxn.status, 201);
+  const aBudget = await api(
+    'POST',
+    '/budgets',
+    { category: 'Food & Dining', amount: 300, month: '2026-12' },
+    alice
+  );
+  assert.equal(aBudget.status, 201);
+  const aRule = await api(
+    'POST',
+    '/recurring',
+    { type: 'expense', amount: 15, category: 'Entertainment', day_of_month: 5, start_month: '2026-12' },
+    alice
+  );
+  assert.equal(aRule.status, 201);
+
+  // Bob sees none of Alice's records.
+  const bobList = await api('GET', '/transactions', null, bob);
+  assert.equal(bobList.status, 200);
+  assert.ok(!bobList.data.some((t) => t.id === aTxn.data.id));
+  assert.equal((await api('GET', '/budgets?month=2026-12', null, bob)).data.length, 0);
+  assert.equal((await api('GET', '/recurring', null, bob)).data.length, 0);
+  assert.equal((await api('GET', '/stats/summary', null, bob)).data.income, 0);
+
+  // Alice still sees her own data.
+  const aliceList = await api('GET', '/transactions', null, alice);
+  assert.ok(aliceList.data.some((t) => t.id === aTxn.data.id));
+  assert.equal((await api('GET', '/stats/summary', null, alice)).data.income, 1000);
+
+  // Bob cannot edit or delete Alice's records.
+  assert.equal((await api('PUT', `/transactions/${aTxn.data.id}`, { amount: 5 }, bob)).status, 404);
+  assert.equal((await api('DELETE', `/transactions/${aTxn.data.id}`, null, bob)).status, 404);
+  assert.equal((await api('DELETE', `/budgets/${aBudget.data.id}`, null, bob)).status, 404);
+  assert.equal((await api('DELETE', `/recurring/${aRule.data.id}`, null, bob)).status, 404);
+  const stillThere = await api('GET', '/transactions', null, alice);
+  assert.ok(stillThere.data.some((t) => t.id === aTxn.data.id && t.amount === 1000));
+  assert.equal((await api('GET', '/budgets?month=2026-12', null, alice)).data.length, 1);
+
+  // Same category + month budget is independent per user.
+  const aBudgetAgain = await api(
+    'POST',
+    '/budgets',
+    { category: 'Food & Dining', amount: 350, month: '2026-12' },
+    alice
+  );
+  assert.equal(aBudgetAgain.status, 200);
+  assert.equal(aBudgetAgain.data.id, aBudget.data.id);
+  const bBudget = await api(
+    'POST',
+    '/budgets',
+    { category: 'Food & Dining', amount: 999, month: '2026-12' },
+    bob
+  );
+  assert.equal(bBudget.status, 201);
+  assert.notEqual(bBudget.data.id, aBudget.data.id);
+  const budgetsAfter = await api('GET', '/budgets?month=2026-12', null, alice);
+  assert.equal(budgetsAfter.data.find((b) => b.id === aBudget.data.id).amount, 350);
+});
+
+test('AI context and apply stay within the signed-in account', async (t) => {
+  const alice = await registerUser('ai-alice');
+  const bob = await registerUser('ai-bob');
+  const probe = await api('GET', '/ai/status', null, alice);
+  if (probe.status !== 200) {
+    t.skip(`AI service unavailable (${probe.status})`);
+    return;
+  }
+
+  await api(
+    'POST',
+    '/transactions',
+    { type: 'expense', amount: 777, category: 'Other', description: 'Alice secret', date: '2026-12-02' },
+    alice
+  );
+
+  const bobChat = await api('POST', '/ai/chat', { message: 'what is my balance?' }, bob);
+  assert.equal(bobChat.status, 200);
+  assert.ok(!bobChat.data.reply.includes('777'), bobChat.data.reply);
+
+  const aliceChat = await api('POST', '/ai/chat', { message: 'what is my balance?' }, alice);
+  assert.ok(aliceChat.data.reply.includes('777'), aliceChat.data.reply);
+
+  // Bob's assistant cannot propose deleting Alice's transaction.
+  const del = await api('POST', '/ai/chat', { message: 'delete the last transaction' }, bob);
+  assert.ok(!del.data.action, 'no delete proposal when the account has no transactions');
+
+  // Bob cannot use AI apply to change Alice's transaction.
+  const aliceTxn = (await api('GET', '/transactions', null, alice)).data.find(
+    (t) => t.description === 'Alice secret'
+  );
+  const applied = await api(
+    'POST',
+    '/ai/apply',
+    { updates: [{ id: aliceTxn.id, category: 'Shopping' }] },
+    bob
+  );
+  assert.equal(applied.status, 200);
+  assert.equal(applied.data.updated, 0);
+  const after = (await api('GET', '/transactions', null, alice)).data.find(
+    (t) => t.id === aliceTxn.id
+  );
+  assert.equal(after.category, 'Other');
 });

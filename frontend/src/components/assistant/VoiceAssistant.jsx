@@ -192,6 +192,14 @@ export default function VoiceAssistant() {
     setNotice('');
   }, [speech]);
 
+  // Signing out clears the transcript too, so the next person on this browser
+  // doesn't see the previous account's conversation.
+  useEffect(() => {
+    const onLogout = () => clearChat();
+    window.addEventListener('ft:logout', onLogout);
+    return () => window.removeEventListener('ft:logout', onLogout);
+  }, [clearChat]);
+
   // Commands come back from the assistant as actions the app performs itself:
   // navigation, theme switching, clearing the transcript, staying quiet.
   const executeCommand = useCallback(

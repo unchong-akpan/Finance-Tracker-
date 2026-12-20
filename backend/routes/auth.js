@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
-import { db } from '../models/database.js';
-import { signToken, authMiddleware } from '../lib/auth.js';
+import { db, claimUnownedData } from '../models/database.js';
+import { signToken, authMiddleware, isAuthRequired } from '../lib/auth.js';
 
 const router = Router();
 
@@ -42,9 +42,13 @@ router.post('/register', (req, res) => {
   const id = crypto.randomUUID();
   const passwordHash = hashPassword(password);
   const now = new Date().toISOString();
+  const isFirstUser = db.prepare('SELECT COUNT(*) as n FROM users').get().n === 0;
 
   db.prepare('INSERT INTO users (id, email, password_hash, name, created_at) VALUES (?, ?, ?, ?, ?)')
     .run(id, email.toLowerCase(), passwordHash, name || null, now);
+
+  // Data created before any account existed belongs to the first account.
+  if (isFirstUser) claimUnownedData(id);
 
   const token = signToken({ id, email: email.toLowerCase() });
   res.status(201).json({
@@ -78,10 +82,9 @@ router.get('/me', authMiddleware, (req, res) => {
   res.json({ user: req.user });
 });
 
-// Check if auth is required (any users exist)
+// Check if auth is required (always in production, or once any user exists)
 router.get('/status', (req, res) => {
-  const userCount = db.prepare('SELECT COUNT(*) as n FROM users').get().n;
-  res.json({ authRequired: userCount > 0 });
+  res.json({ authRequired: isAuthRequired() });
 });
 
 export default router;

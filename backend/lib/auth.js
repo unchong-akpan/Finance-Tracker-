@@ -36,10 +36,26 @@ export function authMiddleware(req, res, next) {
   }
 }
 
-// Optional: only require auth if users exist
+// Production always requires an account, so every visitor gets their own
+// private data. Local development stays open until the first account exists
+// (convenient for single-user local use and tests).
+export function isAuthRequired() {
+  if (process.env.VERCEL || process.env.NODE_ENV === 'production') return true;
+  return db.prepare('SELECT COUNT(*) as n FROM users').get().n > 0;
+}
+
+// The data owner for this request. Null only in local open mode (no accounts
+// yet); production requests always carry req.user from authMiddleware.
+export function ownerId(req) {
+  return req.user?.id ?? null;
+}
+
+// Gate data routes: require a valid JWT whenever auth is required.
 export function optionalAuth(req, res, next) {
-  const userCount = db.prepare('SELECT COUNT(*) as n FROM users').get().n;
-  if (userCount === 0) return next(); // No users registered yet, open access
+  if (!isAuthRequired()) {
+    req.user = null;
+    return next();
+  }
 
   const authHeader = req.get('Authorization');
   if (!authHeader?.startsWith('Bearer ')) {

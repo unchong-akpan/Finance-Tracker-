@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   BrowserRouter as Router,
   Routes,
@@ -75,6 +76,7 @@ function AppContent() {
   const menuButtonRef = useRef(null);
   const mainRef = useRef(null);
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   useEffect(() => {
     const root = document.documentElement;
@@ -118,24 +120,25 @@ function AppContent() {
     menuButtonRef.current?.focus();
   };
 
-  const handleLogout = () => {
+  const clearSession = () => {
     localStorage.removeItem('ft_token');
     localStorage.removeItem('ft_user');
+    localStorage.removeItem('ft_activity_history');
+    // Drop cached queries so the next account on this browser can't see them.
+    queryClient.clear();
     setUser(null);
     navigate('/login');
   };
 
+  const handleLogout = clearSession;
+
   // The voice assistant signs the user out ("log out") by dispatching this.
   useEffect(() => {
-    const onLogout = () => {
-      localStorage.removeItem('ft_token');
-      localStorage.removeItem('ft_user');
-      setUser(null);
-      navigate('/login');
-    };
-    window.addEventListener('ft:logout', onLogout);
-    return () => window.removeEventListener('ft:logout', onLogout);
-  }, [navigate]);
+    window.addEventListener('ft:logout', clearSession);
+    return () => window.removeEventListener('ft:logout', clearSession);
+    // clearSession only touches stable refs/setters; resubscribe when navigation changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [navigate, queryClient]);
 
   return (
     <>

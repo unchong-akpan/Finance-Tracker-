@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { create, update, remove, db, newId } from '../models/database.js';
+import { ownerId } from '../lib/auth.js';
 import { validate, createTransactionSchema, updateTransactionSchema, transactionQuerySchema, importTransactionsSchema } from '../lib/validate.js';
 
 const router = Router();
@@ -7,9 +8,10 @@ const router = Router();
 router.get('/', validate(transactionQuerySchema, 'query'), async (req, res, next) => {
   try {
     const { category, type, start_date, end_date } = req.query;
+    const owner = ownerId(req);
 
-    let sql = 'SELECT * FROM transactions WHERE 1=1';
-    const params = [];
+    let sql = 'SELECT * FROM transactions WHERE user_id IS ?';
+    const params = [owner];
 
     if (category) {
       sql += ' AND category = ?';
@@ -40,14 +42,18 @@ router.post('/', validate(createTransactionSchema), async (req, res, next) => {
   try {
     const { type, amount, category, description, date, recurring_id } = req.body;
 
-    const transaction = await create('transactions', {
-      type,
-      amount,
-      category,
-      description,
-      date,
-      recurring_id: recurring_id || null,
-    });
+    const transaction = await create(
+      'transactions',
+      {
+        type,
+        amount,
+        category,
+        description,
+        date,
+        recurring_id: recurring_id || null,
+      },
+      ownerId(req)
+    );
 
     res.status(201).json(transaction);
   } catch (err) {
@@ -58,15 +64,16 @@ router.post('/', validate(createTransactionSchema), async (req, res, next) => {
 router.post('/import', validate(importTransactionsSchema), async (req, res, next) => {
   try {
     const items = req.body.transactions;
+    const owner = ownerId(req);
     const now = new Date().toISOString();
 
     db.exec('BEGIN');
     try {
       const stmt = db.prepare(
-        'INSERT INTO transactions (id, type, amount, category, description, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO transactions (id, user_id, type, amount, category, description, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
       );
       for (const t of items) {
-        stmt.run(newId(), t.type, t.amount, t.category, t.description || '', t.date, now);
+        stmt.run(newId(), owner, t.type, t.amount, t.category, t.description || '', t.date, now);
       }
       db.exec('COMMIT');
     } catch (e) {
@@ -82,7 +89,7 @@ router.post('/import', validate(importTransactionsSchema), async (req, res, next
 
 router.put('/:id', validate(updateTransactionSchema), async (req, res, next) => {
   try {
-    const updated = await update('transactions', req.params.id, req.body);
+    const updated = await update('transactions', req.params.id, req.body, ownerId(req));
     if (!updated) {
       return res.status(404).json({ error: 'Transaction not found' });
     }
@@ -94,7 +101,7 @@ router.put('/:id', validate(updateTransactionSchema), async (req, res, next) => 
 
 router.delete('/:id', async (req, res, next) => {
   try {
-    const deleted = await remove('transactions', req.params.id);
+    const deleted = await remove('transactions', req.params.id, ownerId(req));
     if (!deleted) {
       return res.status(404).json({ error: 'Transaction not found' });
     }

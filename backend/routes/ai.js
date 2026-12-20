@@ -8,6 +8,7 @@ import {
   aiChatSchema,
 } from '../lib/validate.js';
 import { ALL_CATEGORIES, categoriesForType } from '../lib/categories.js';
+import { ownerId } from '../lib/auth.js';
 
 const router = Router();
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://127.0.0.1:5055';
@@ -92,16 +93,16 @@ function formatMoney(value, currency = 'USD') {
 // The chat engine proposes operations without touching the database. Resolve
 // the ones that need a real record (latest transaction, the budget row) here
 // so the browser's confirm button has an id to act on and the wording is exact.
-function enrichAction(data, currency = 'USD') {
+function enrichAction(data, currency = 'USD', userId = null) {
   const action = data?.action;
   if (!action || !action.type) return data;
 
   if (action.type === 'delete_transaction') {
     const row = db
       .prepare(
-        'SELECT id, type, amount, category, description, date FROM transactions ORDER BY date DESC, created_at DESC LIMIT 1'
+        'SELECT id, type, amount, category, description, date FROM transactions WHERE user_id IS ? ORDER BY date DESC, created_at DESC LIMIT 1'
       )
-      .get();
+      .get(userId);
     if (!row) {
       return { ...data, action: null, reply: "You don't have any transactions to delete." };
     }
@@ -118,8 +119,10 @@ function enrichAction(data, currency = 'USD') {
   if (action.type === 'delete_budget') {
     const month = action.month || isoMonth(0);
     const row = db
-      .prepare('SELECT id, category, amount, month FROM budgets WHERE category = ? AND month = ?')
-      .get(action.category, month);
+      .prepare(
+        'SELECT id, category, amount, month FROM budgets WHERE user_id IS ? AND category = ? AND month = ?'
+      )
+      .get(userId, action.category, month);
     if (!row) {
       return {
         ...data,
@@ -153,13 +156,15 @@ function todayIso() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function buildChatContext(currency = 'USD') {
+function buildChatContext(currency = 'USD', userId = null) {
   const month = isoMonth(0);
   const totals = { income: 0, expenses: 0, balance: 0, count: 0 };
 
   for (const row of db
-    .prepare('SELECT type, SUM(amount) AS total, COUNT(*) AS n FROM transactions GROUP BY type')
-    .all()) {
+    .prepare(
+      'SELECT type, SUM(amount) AS total, COUNT(*) AS n FROM transactions WHERE user_id IS ? GROUP BY type'
+    )
+    .all(userId)) {
     if (row.type === 'income') totals.income = round2(row.total);
     else totals.expenses = round2(row.total);
     totals.count += row.n;
@@ -169,9 +174,9 @@ function buildChatContext(currency = 'USD') {
   const monthTotals = { income: 0, expenses: 0, balance: 0 };
   for (const row of db
     .prepare(
-      "SELECT type, SUM(amount) AS total FROM transactions WHERE date LIKE ? GROUP BY type"
+      "SELECT type, SUM(amount) AS total FROM transactions WHERE user_id IS ? AND date LIKE ? GROUP BY type"
     )
-    .all(`${month}%`)) {
+    .all(userId, `${month}%`)) {
     if (row.type === 'income') monthTotals.income = round2(row.total);
     else monthTotals.expenses = round2(row.total);
   }
@@ -182,10 +187,10 @@ function buildChatContext(currency = 'USD') {
   const grouped = db
     .prepare(
       `SELECT substr(date, 1, 7) AS month, category, SUM(amount) AS total
-       FROM transactions WHERE type = 'expense'
+       FROM transactions WHERE user_id IS ? AND type = 'expense'
        GROUP BY 1, category ORDER BY 1 DESC, total DESC`
     )
-    .all();
+    .all(userId);
 
   for (const row of grouped) {
     const entry = { category: row.category, total: round2(row.total) };
@@ -202,9 +207,9 @@ function buildChatContext(currency = 'USD') {
       `SELECT substr(date, 1, 7) AS month,
               SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END) AS income,
               SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END) AS expenses
-       FROM transactions GROUP BY 1 ORDER BY 1 DESC LIMIT 12`
+       FROM transactions WHERE user_id IS ? GROUP BY 1 ORDER BY 1 DESC LIMIT 12`
     )
-    .all()
+    .all(userId)
     .map((row) => ({
       month: row.month,
       income: round2(row.income),
@@ -217,12 +222,12 @@ function buildChatContext(currency = 'USD') {
               COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount END), 0) AS spent
        FROM budgets b
        LEFT JOIN transactions t
-         ON t.category = b.category AND t.date LIKE b.month || '%'
-       WHERE b.month = ?
+         ON t.category = b.category AND t.date LIKE b.month || '%' AND t.user_id IS b.user_id
+       WHERE b.user_id IS ? AND b.month = ?
        GROUP BY b.id, b.category, b.amount
        ORDER BY spent DESC`
     )
-    .all(month)
+    .all(userId, month)
     .map((row) => ({
       category: row.category,
       limit: round2(row.limit_amount),
@@ -232,9 +237,9 @@ function buildChatContext(currency = 'USD') {
 
   const recent = db
     .prepare(
-      'SELECT type, amount, category, description, date FROM transactions ORDER BY date DESC, created_at DESC LIMIT 5'
+      'SELECT type, amount, category, description, date FROM transactions WHERE user_id IS ? ORDER BY date DESC, created_at DESC LIMIT 5'
     )
-    .all()
+    .all(userId)
     .map((row) => ({ ...row, amount: round2(row.amount) }));
 
   // Standard categories are always included so the assistant can recognise a
@@ -243,9 +248,10 @@ function buildChatContext(currency = 'USD') {
     ...new Set([
       ...db
         .prepare(
-          'SELECT DISTINCT category FROM transactions UNION SELECT DISTINCT category FROM budgets'
+          `SELECT DISTINCT category FROM transactions WHERE user_id IS ?
+           UNION SELECT DISTINCT category FROM budgets WHERE user_id IS ?`
         )
-        .all()
+        .all(userId, userId)
         .map((row) => row.category),
       ...ALL_CATEGORIES,
     ]),
@@ -289,9 +295,9 @@ router.post('/analyze', validate(aiAnalyzeSchema), async (req, res) => {
         ? req.body.transactions
         : db
             .prepare(
-              'SELECT id, type, amount, category, description, date FROM transactions ORDER BY date DESC'
+              'SELECT id, type, amount, category, description, date FROM transactions WHERE user_id IS ? ORDER BY date DESC'
             )
-            .all();
+            .all(ownerId(req));
 
     if (!transactions.length) {
       return res.json({
@@ -310,6 +316,7 @@ router.post('/analyze', validate(aiAnalyzeSchema), async (req, res) => {
 
 router.post('/apply', validate(aiApplySchema), async (req, res) => {
   const updates = req.body.updates;
+  const owner = ownerId(req);
   const errors = [];
   let updated = 0;
 
@@ -317,7 +324,9 @@ router.post('/apply', validate(aiApplySchema), async (req, res) => {
     db.exec('BEGIN');
     try {
       for (const update of updates) {
-        const row = db.prepare('SELECT type FROM transactions WHERE id = ?').get(update.id);
+        const row = db
+          .prepare('SELECT type FROM transactions WHERE id = ? AND user_id IS ?')
+          .get(update.id, owner);
         if (!row) {
           errors.push({ id: update.id, error: 'Transaction not found' });
           continue;
@@ -332,11 +341,9 @@ router.post('/apply', validate(aiApplySchema), async (req, res) => {
           continue;
         }
 
-        db.prepare('UPDATE transactions SET category = ?, updated_at = ? WHERE id = ?').run(
-          update.category,
-          new Date().toISOString(),
-          update.id
-        );
+        db.prepare(
+          'UPDATE transactions SET category = ?, updated_at = ? WHERE id = ? AND user_id IS ?'
+        ).run(update.category, new Date().toISOString(), update.id, owner);
         updated += 1;
       }
       db.exec('COMMIT');
@@ -353,15 +360,16 @@ router.post('/apply', validate(aiApplySchema), async (req, res) => {
 
 router.post('/chat', validate(aiChatSchema), async (req, res) => {
   try {
+    const owner = ownerId(req);
     const data = await callAi('/chat', {
       method: 'POST',
       body: {
         message: req.body.message,
         history: req.body.history,
-        context: buildChatContext(req.body.currency),
+        context: buildChatContext(req.body.currency, owner),
       },
     });
-    res.json(enrichAction(data, req.body.currency));
+    res.json(enrichAction(data, req.body.currency, owner));
   } catch (error) {
     sendError(res, error);
   }
